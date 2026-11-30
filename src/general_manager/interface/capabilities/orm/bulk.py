@@ -50,6 +50,7 @@ from general_manager.interface.utils.models import (
     model_has_field,
 )
 from general_manager.interface.utils.history import DatabaseAwareHistoricalRecords
+from general_manager.measurement import MeasurementField
 from general_manager.manager.bulk_create import CreateManyUnsupportedError
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -354,6 +355,8 @@ def bulk_create_eligibility(manager: type["GeneralManager"]) -> BulkCreateEligib
             reasons.append("date-scoped uniqueness is unsupported")
         if type(field) not in (
             *supported_scalar_fields,
+            # Shared assignment runs this descriptor and persists its backing fields.
+            MeasurementField,
             models.ForeignKey,
             models.OneToOneField,
         ):
@@ -417,20 +420,19 @@ def _normalize_record(
     )
 
 
-def _assert_concrete_assignment_keys(
+def _assert_model_field_assignment_keys(
     model: type[models.Model], values: Mapping[str, object]
 ) -> None:
-    """Reject model methods and descriptors accepted by generic normalization.
+    """Allow only model fields, including the supported MeasurementField descriptor.
 
-    Canonical mutation can intentionally assign supported extension attributes.
-    SQL bulk creation has no equivalent hook, so accepting such a payload would
-    silently lose data or bypass behaviour.  ``NOT_PROVIDED`` is preserved for
-    concrete fields because the mutation capability handles it before insert.
+    Canonical mutation can also assign non-field extension attributes. SQL bulk
+    creation does not persist those. The mutation capability continues to handle
+    field assignment and the ``NOT_PROVIDED`` sentinel before insert.
     """
-    concrete_names = {
+    field_names = {
         name for field in model._meta.fields for name in (field.name, field.attname)
     }
-    unsupported = sorted(set(values) - concrete_names)
+    unsupported = sorted(set(values) - field_names)
     if unsupported:
         raise BulkCreateInputUnsupportedError(unsupported)
 
@@ -688,7 +690,7 @@ def create_many_with_bulk_sql(
                 )
             simple, many = _normalize_record(normalizer, record)
             _assert_no_many_to_many(many)
-            _assert_concrete_assignment_keys(model, simple)
+            _assert_model_field_assignment_keys(model, simple)
             instance = mutation.assign_simple_attributes(interface, model(), simple)
             if model_has_field(instance, "changed_by"):
                 cast(Any, instance).changed_by_id = creator_id

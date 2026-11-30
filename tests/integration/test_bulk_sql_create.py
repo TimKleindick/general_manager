@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import ClassVar
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
-from django.db.models import CharField, IntegerField, Model
+from django.db.models import CharField, IntegerField, Model, UniqueConstraint
 from django.db.models import NOT_PROVIDED
 from django.db.models.signals import post_save
 from django.test.utils import CaptureQueriesContext
@@ -21,6 +23,7 @@ from general_manager.manager.bulk_create import (
     CreateManyUnsupportedError,
 )
 from general_manager.manager.general_manager import GeneralManager
+from general_manager.measurement import Measurement, MeasurementField
 from general_manager.permission.manager_based_permission import ManagerBasedPermission
 from general_manager.utils.testing import GeneralManagerTransactionTestCase
 
@@ -488,3 +491,161 @@ class BulkSqlCreateIntegrationTests(GeneralManagerTransactionTestCase):
             )
         finally:
             registration.disconnect()
+
+
+class BulkSqlMeasurementTests(GeneralManagerTransactionTestCase):
+    """Compare bulk and canonical persistence for paired measurement columns."""
+
+    Reading: ClassVar[type[GeneralManager]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        class Reading(GeneralManager):
+            class Interface(DatabaseInterface):
+                name = CharField(max_length=100, unique=True)
+                mass = MeasurementField(base_unit="kg", default="1 kg")
+                revenue = MeasurementField(base_unit="EUR", null=True, blank=True)
+                length = MeasurementField(base_unit="m", null=True, blank=True)
+
+                class Meta:
+                    constraints: ClassVar[list[UniqueConstraint]] = [
+                        UniqueConstraint(fields=["length"], name="bulk_reading_length")
+                    ]
+
+            class BulkCreate:
+                enabled = True
+                local_permissions = True
+                local_search = True
+
+        cls.Reading = Reading
+        cls.general_manager_classes = [Reading]
+        super().setUpClass()
+
+    def test_bulk_persists_the_same_measurement_columns_and_history_as_create(
+        self,
+    ) -> None:
+        reading = self.Reading
+        model = reading.Interface._model
+        actor = get_user_model()._default_manager.create_user(username="bulk-audit")
+        inputs: tuple[dict[str, object], ...] = (
+            {"mass": Measurement("1.234567890123456", "t"), "revenue": "42.51 EUR"},
+            {"mass": "250 g", "revenue": None},
+            {"mass": NOT_PROVIDED},
+        )
+        for index, values in enumerate(inputs):
+            reading.create(
+                name=f"single-{index}",
+                creator_id=actor.pk,
+                history_comment="measurement import",
+                ignore_permission=True,
+                **values,
+            )
+
+        eligibility = bulk_create_eligibility(reading)
+        self.assertTrue(eligibility.eligible, eligibility.reasons)
+        with CaptureQueriesContext(connection) as queries:
+            results = list(
+                reading.create_many(
+                    (
+                        dict(values, name=f"batch-{index}")
+                        for index, values in enumerate(inputs)
+                    ),
+                    creator_id=actor.pk,
+                    history_comment="measurement import",
+                    ignore_permission=True,
+                )
+            )
+        self.assertEqual(len(results[0].ids), len(inputs))
+        self.assertEqual(
+            len(
+                [
+                    query
+                    for query in queries.captured_queries
+                    if query["sql"].upper().startswith("INSERT ")
+                ]
+            ),
+            2,
+        )
+
+        fields = (
+            "mass_value",
+            "mass_unit",
+            "revenue_value",
+            "revenue_unit",
+        )
+        for repository, columns in (
+            (model.objects, fields),
+            (
+                model.history,
+                (*fields, "history_user_id", "history_type", "history_change_reason"),
+            ),
+        ):
+            canonical = list(
+                repository.filter(name__startswith="single-")
+                .order_by("name")
+                .values_list(*columns)
+            )
+            bulk = list(
+                repository.filter(name__startswith="batch-")
+                .order_by("name")
+                .values_list(*columns)
+            )
+            self.assertEqual(bulk, canonical)
+            self.assertEqual(bulk[0][:2], (Decimal("1234.5678901235"), "metric_ton"))
+            if repository is not model.objects:
+                self.assertEqual(bulk[0][-3:], (actor.pk, "+", "measurement import"))
+            self.assertEqual(bulk[1][2:4], (None, None))
+            self.assertEqual(bulk[2][0], 1)
+
+    def test_bulk_invalid_unit_matches_canonical_and_rolls_back_the_batch(self) -> None:
+        reading = self.Reading
+        model = reading.Interface._model
+        with self.assertRaises(ValidationError) as canonical:
+            reading.create(name="invalid", mass="1 s", ignore_permission=True)
+        with self.assertRaises(CreateManyError) as raised:
+            list(
+                reading.create_many(
+                    [
+                        {"name": "valid", "mass": "1 t"},
+                        {"name": "invalid", "mass": "1 s"},
+                    ],
+                    ignore_permission=True,
+                )
+            )
+        error = raised.exception
+        self.assertEqual(error.failure_index, 1)
+        self.assertIsInstance(error.cause, ValidationError)
+        self.assertEqual(error.cause.message_dict, canonical.exception.message_dict)
+        self.assertFalse(model.objects.exists())
+        self.assertFalse(model.history.exists())
+
+    def test_equivalent_measurements_collide_on_the_canonical_value(self) -> None:
+        reading = self.Reading
+        with self.assertRaises(CreateManyError) as raised:
+            list(
+                reading.create_many(
+                    [
+                        {"name": "first", "length": "1 m"},
+                        {"name": "second", "length": "100 cm"},
+                    ],
+                    ignore_permission=True,
+                )
+            )
+        self.assertEqual(raised.exception.failure_index, 1)
+        model = reading.Interface._model
+        self.assertFalse(model.objects.exists())
+        self.assertFalse(model.history.exists())
+
+    def test_custom_measurement_subclass_remains_ineligible(self) -> None:
+        class CustomMeasurementField(MeasurementField):
+            pass
+
+        field = self.Reading.Interface._model._meta.get_field("mass")
+        original_type = type(field)
+        field.__class__ = CustomMeasurementField
+        try:
+            eligibility = bulk_create_eligibility(self.Reading)
+        finally:
+            field.__class__ = original_type
+        self.assertFalse(eligibility.eligible)
+        self.assertIn("custom or unsupported model field", eligibility.reasons)
