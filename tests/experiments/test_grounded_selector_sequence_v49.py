@@ -7,28 +7,6 @@ import pytest
 from tests.experiments.test_gm_eval_harness import _child
 
 
-@pytest.mark.parametrize("manager_count", [5, 50, 250])
-def test_native_grounded_selector_then_explicit_user_identity(manager_count):
-    result = _child(PROGRAM.replace("MANAGER_COUNT", str(manager_count)))
-    if directory := os.environ.get("GM_SCHEMA_EVIDENCE_DIR"):
-        path = Path(directory)
-        path.mkdir(parents=True, exist_ok=True)
-        (path / f"selector-{manager_count}.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n"
-        )
-    assert result["status"] == "infrastructure_check"
-    assert result["question_coverage"] == {"resolved": 0, "total": 1}
-    assert result["final_coverage"] == {"resolved": 1, "total": 1}
-    assert result["first_turn_native_query_count"] == 1
-    assert result["first_turn_business_reads"] == 0
-    assert result["persisted_question_version"] == 2
-    assert result["source_bound_question_seen_in_next_planner"]
-    assert result["current_identity_verified_before_related_query"]
-    assert result["all_requests_fit_guard"]
-    assert result["persistence_verified"]
-    assert result["HTTP_POSTs"] == 0 and not result["model_quality_measured"]
-
-
 PROGRAM = r"""
 import asyncio,json
 from experiments.gm_eval.runtime import bootstrap
@@ -109,17 +87,34 @@ def factory(config):
    yield event
    yield DoneEvent(TokenUsage())
  return Provider()
-async def run():
- report=await run_case(runtime,{'id':'grounded-selector-flow','turns':['Welche Projekte laufen für Atlas?','Ich meine C04.']},make_profile('weak-only',weak_model='gpt-6.1-sol'),factory)
+def receipt(report, calls, seen_question, reverified_identity):
  first,last=report['turns']
  saved=next(r for r in first['durable_messages'] if r['role']=='assistant' and r.get('tool_result',{}).get('gm_clarification'))
  return {'status':report['status'],'manager_count':MANAGER_COUNT,'question_coverage':first['terminal']['orchestration']['coverage'],
      'final_coverage':last['terminal']['orchestration']['coverage'],'first_turn_native_query_count':sum(e['name']=='query' for e in first['tool_results']),
      'first_turn_business_reads':sum(e['name']=='query' and e['args'].get('manager')=='Project' for e in first['tool_calls']),
-     'persisted_question_version':saved['tool_result']['gm_clarification']['version'],'source_bound_question_seen_in_next_planner':seen,
-     'current_identity_verified_before_related_query':reverified,'all_requests_fit_guard':all(e['guarded_characters']<=200000 for e in exchanges),
-     'persistence_verified':all(t['persistence_verified'] for t in report['turns']),'exchanges':exchanges,'native_turns':report['turns'],'source_hashes':report['source_hashes'],
-     'cumulative_wire_characters':sum(e['wire_characters'] for e in exchanges),'HTTP_POSTs':0,'model_quality_measured':False}
+     'persisted_question_version':saved['tool_result']['gm_clarification']['version'],'source_bound_question_seen_in_next_planner':seen_question,
+     'current_identity_verified_before_related_query':reverified_identity,'all_requests_fit_guard':all(e['guarded_characters']<=200000 for e in calls),
+     'persistence_verified':all(t['persistence_verified'] for t in report['turns']),'exchanges':calls,'native_turns':report['turns'],'source_hashes':report['source_hashes'],
+     'cumulative_wire_characters':sum(e['wire_characters'] for e in calls),'HTTP_POSTs':0,'model_quality_measured':False}
+async def run():
+ global turn,stage,seen,reverified
+ from experiments.gm_eval.execution.history_parity import provider_messages
+ case={'id':'grounded-selector-flow','turns':['Welche Projekte laufen für Atlas?','Ich meine C04.']}
+ profile=make_profile('weak-only',weak_model='gpt-6.1-sol')
+ scheduler=await run_case(runtime,case,profile,factory)
+ scheduler_result=receipt(scheduler,list(exchanges),seen,reverified)
+ turn=0;stage=0;seen=False;reverified=False
+ consumer=await run_case(runtime,case,profile,factory,route='consumer')
+ keys=('user','answer','history','tool_calls','tool_results','terminal','durable_messages','persistence_verified')
+ diffs=[{'turn':i,'field':key} for i,(left,right) in enumerate(zip(scheduler['turns'],consumer['turns'],strict=True),1) for key in keys if left[key]!=right[key]]
+ compared=[]
+ for side in (scheduler,consumer):
+  compared.append([{key:(provider_messages(call,side['turns'][call['turn']-1]['history_schema_sources']) if key=='messages' else call.get(key)) for key in ('turn','role','model','strong','messages','tools_sha256','text','tool_calls','reported_usage','completed','error_type','error_code')} for call in side['trace']['provider_calls']])
+ if compared[0]!=compared[1]:diffs.append({'field':'provider_role_traces'})
+ parity_result=receipt(scheduler,exchanges,seen,reverified)
+ parity_result['parity']={'differences':diffs,'scheduler':scheduler,'consumer':consumer}
+ return {'scheduler':scheduler_result,'parity':parity_result}
 try:print(json.dumps(asyncio.run(run())))
 finally:runtime.close()
 """
@@ -129,36 +124,31 @@ finally:runtime.close()
 def test_native_selector_question_and_followup_match_consumer_and_scheduler(
     manager_count,
 ):
-    program = PROGRAM.replace("MANAGER_COUNT", str(manager_count))
-    original = "report=await run_case(runtime,{'id':'grounded-selector-flow','turns':['Welche Projekte laufen für Atlas?','Ich meine C04.']},make_profile('weak-only',weak_model='gpt-6.1-sol'),factory)"
-    replacement = """global turn,stage,seen,reverified
- from experiments.gm_eval.execution.history_parity import provider_messages
- case={'id':'grounded-selector-flow','turns':['Welche Projekte laufen für Atlas?','Ich meine C04.']}
- profile=make_profile('weak-only',weak_model='gpt-6.1-sol')
- report=await run_case(runtime,case,profile,factory)
- turn=0;stage=0;seen=False;reverified=False
- consumer=await run_case(runtime,case,profile,factory,route='consumer')
- keys=('user','answer','history','tool_calls','tool_results','terminal','durable_messages','persistence_verified')
- diffs=[{'turn':i,'field':key} for i,(left,right) in enumerate(zip(report['turns'],consumer['turns'],strict=True),1) for key in keys if left[key]!=right[key]]
- compared=[]
- for side in (report,consumer):
-  compared.append([{key:(provider_messages(call,side['turns'][call['turn']-1]['history_schema_sources']) if key=='messages' else call.get(key)) for key in ('turn','role','model','strong','messages','tools_sha256','text','tool_calls','reported_usage','completed','error_type','error_code')} for call in side['trace']['provider_calls']])
- if compared[0]!=compared[1]:diffs.append({'field':'provider_role_traces'})
- report['selector_parity']={'differences':diffs,'scheduler':report.copy(),'consumer':consumer}
- """
-    assert original in program
-    program = program.replace(original, replacement)
-    program = program.replace(
-        "'source_hashes':report['source_hashes'],",
-        "'source_hashes':report['source_hashes'],'parity':report['selector_parity'],",
-    )
-    result = _child(program)
+    combined = _child(PROGRAM.replace("MANAGER_COUNT", str(manager_count)))
+    scheduler = combined["scheduler"]
+    result = combined["parity"]
     if directory := os.environ.get("GM_SCHEMA_EVIDENCE_DIR"):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
-        (path / f"selector-parity-{manager_count}.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n"
-        )
+        for label, receipt in (("selector", scheduler), ("selector-parity", result)):
+            (path / f"{label}-{manager_count}.json").write_text(
+                json.dumps(receipt, ensure_ascii=False, indent=2) + "\n"
+            )
+
+    # The parity scenario already runs the full scheduler path. Reuse its
+    # standalone receipt rather than rebuilding the fixture and running it twice.
+    assert scheduler["status"] == "infrastructure_check"
+    assert scheduler["question_coverage"] == {"resolved": 0, "total": 1}
+    assert scheduler["final_coverage"] == {"resolved": 1, "total": 1}
+    assert scheduler["first_turn_native_query_count"] == 1
+    assert scheduler["first_turn_business_reads"] == 0
+    assert scheduler["persisted_question_version"] == 2
+    assert scheduler["source_bound_question_seen_in_next_planner"]
+    assert scheduler["current_identity_verified_before_related_query"]
+    assert scheduler["all_requests_fit_guard"]
+    assert scheduler["persistence_verified"]
+    assert scheduler["HTTP_POSTs"] == 0 and not scheduler["model_quality_measured"]
+
     assert result["parity"]["differences"] == []
     assert result["parity"]["consumer"]["status"] == "infrastructure_check"
     assert result["current_identity_verified_before_related_query"]

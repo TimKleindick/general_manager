@@ -114,6 +114,13 @@ unsupported databases. Issue #337 establishes measurement infrastructure and
 intentionally makes no claim of a direct runtime speedup. Later optimizations
 should use these baselines and lower them when stable evidence supports it.
 
+In pull-request CI, the core suite runs on SQLite with every supported Python
+version, plus PostgreSQL and MariaDB on Python 3.14. Offline chat experiments run on Python 3.12
+in two independent shards: their disposable SQLite fixtures do not use the
+database service. Keep tests that need PostgreSQL, MariaDB, or version-specific
+framework behavior in the core suite. The Python 3.12 coverage report combines
+core and experiment coverage.
+
 ## Documentation
 
 Documentation lives in the `docs/` directory and is published with MkDocs. To

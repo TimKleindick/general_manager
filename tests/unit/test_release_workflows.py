@@ -65,7 +65,9 @@ def step_by_id(job: Mapping[str, Any], step_id: str) -> dict[str, Any]:
 def assert_database_backend_caller(job: Mapping[str, Any]) -> None:
     """Assert a job calls the reusable database workflow with matrix inputs."""
     assert job["uses"] == "./.github/workflows/database-backend-tests.yml"
-    assert job["with"] == {
+    assert {
+        key: value for key, value in job["with"].items() if key != "include-experiments"
+    } == {
         "python-version": "${{ matrix.python-version }}",
         "database-label": "${{ matrix.database.name }}",
         "database-selector": "${{ matrix.database.selector }}",
@@ -89,6 +91,9 @@ def test_quality_workflow_has_reusable_least_privilege_triggers() -> None:
     assert set(workflow["jobs"]) == {
         "monitoring-runtime",
         "test",
+        "test-core",
+        "test-experiments",
+        "coverage",
         "database-pr-gates",
         "database-release",
         "lint-and-mypy",
@@ -120,9 +125,9 @@ def test_monitoring_runtime_job_requires_docker_and_read_only_checkout() -> None
 
 
 def test_quality_test_job_preserves_supported_matrix_and_test_services() -> None:
-    job = load_workflow("quality.yml")["jobs"]["test"]
+    jobs = load_workflow("quality.yml")["jobs"]
+    job = jobs["test-core"]
 
-    assert job["name"] == "🧪 Run Tests"
     assert job["strategy"]["matrix"] == {"python-version": ["3.12", "3.13", "3.14"]}
     assert job["services"]["meilisearch"] == {
         "image": "getmeili/meilisearch:v1.30.0",
@@ -137,10 +142,18 @@ def test_quality_test_job_preserves_supported_matrix_and_test_services() -> None
     commands = run_commands(job)
     assert 'pip install -e ".[file-upload-image]"' in commands
     assert "pip install pytest pytest-django pytest-cov meilisearch==0.40.0" in commands
-    assert (
-        "python3 -m pytest --cov=general_manager --cov-report=xml:coverage.xml"
-        in commands
-    )
+    assert "--ignore=tests/experiments" in commands
+    assert "--cov=general_manager --cov-report=" in commands
+    gate = jobs["test"]
+    assert gate["name"] == "🧪 Run Tests"
+    assert gate["strategy"]["matrix"] == job["strategy"]["matrix"]
+    assert gate["if"] == "${{ always() }}"
+    assert set(gate["needs"]) == {"test-core", "test-experiments", "coverage"}
+    for check in gate["needs"]:
+        assert (
+            f"needs.{check}.result == 'success'"
+            in gate["steps"][0]["env"]["TESTS_PASSED"]
+        )
     assert action_step(job, "actions/setup-python@v5")["with"] == {
         "python-version": "${{ matrix.python-version }}"
     }
@@ -148,7 +161,7 @@ def test_quality_test_job_preserves_supported_matrix_and_test_services() -> None
         "persist-credentials": "false"
     }
     assert action_step(
-        job,
+        jobs["coverage"],
         "codecov/codecov-action@e79a6962e0d4c0c17b229090214935d2e33f8354",
     )["with"] == {
         "files": "coverage.xml",
@@ -158,12 +171,35 @@ def test_quality_test_job_preserves_supported_matrix_and_test_services() -> None
     }
 
 
+def test_offline_experiments_run_once_on_the_minimum_python_version() -> None:
+    jobs = load_workflow("quality.yml")["jobs"]
+    experiments = jobs["test-experiments"]
+    assert experiments["strategy"]["matrix"] == {"shard": ["first", "remaining"]}
+    assert action_step(experiments, "actions/setup-python@v5")["with"] == {
+        "python-version": "3.12"
+    }
+    assert "services" not in experiments
+    cohort = experiments["env"]["FIRST_EXPERIMENT_SHARD"].split()
+    assert len(set(cohort)) == len(cohort) > 0
+    assert all(
+        path.startswith("tests/experiments/") and (ROOT / path).is_file()
+        for path in cohort
+    )
+    commands = run_commands(experiments)
+    assert 'args+=("--ignore=$path")' in commands
+    assert "args=(tests/experiments)" in commands
+    assert 'args=("${split_files[@]}")' in commands
+    assert 'pytest "${args[@]}" --cov=general_manager' in commands
+    assert "coverage combine coverage-data" in run_commands(jobs["coverage"])
+
+
 def test_database_backend_runner_preserves_services_and_test_contract() -> None:
     workflow = load_workflow("database-backend-tests.yml")
 
     assert workflow["on"] == {
         "workflow_call": {
             "inputs": {
+                "include-experiments": {"default": "true", "type": "boolean"},
                 "python-version": {"required": "true", "type": "string"},
                 "database-label": {"required": "true", "type": "string"},
                 "database-selector": {"required": "true", "type": "string"},
@@ -244,7 +280,8 @@ def test_database_backend_runner_preserves_services_and_test_contract() -> None:
         for step in job["steps"]
         if step.get("name") == "Run ${{ inputs.database-label }} backend test suite"
     )
-    assert test_step["run"] == 'python -m pytest -m "not perf"'
+    assert 'python -m pytest -m "not perf"' in test_step["run"]
+    assert "args+=(--ignore=tests/experiments)" in test_step["run"]
     assert test_step["env"] == {
         "GENERAL_MANAGER_TEST_DATABASE": "${{ inputs.database-selector }}",
         "GENERAL_MANAGER_TEST_DATABASE_NAME": "general_manager",
@@ -254,6 +291,7 @@ def test_database_backend_runner_preserves_services_and_test_contract() -> None:
         "GENERAL_MANAGER_TEST_DATABASE_HOST": "127.0.0.1",
         "GENERAL_MANAGER_TEST_DATABASE_PORT": "${{ inputs.database-port }}",
         "MEILISEARCH_URL": "http://127.0.0.1:7700",
+        "INCLUDE_EXPERIMENTS": "${{ inputs.include-experiments }}",
         "GM_WORKFLOW_TEST_REDIS_URL": (
             "${{ inputs.database-selector == 'postgresql' && 'redis://127.0.0.1:6379/12' || '' }}"
         ),
@@ -275,6 +313,7 @@ def test_quality_pr_database_caller_gates_pull_requests() -> None:
         },
     }
     assert_database_backend_caller(job)
+    assert job["with"]["include-experiments"] == "false"
 
 
 def test_quality_release_database_caller_covers_full_supported_matrix() -> None:
@@ -292,6 +331,7 @@ def test_quality_release_database_caller_covers_full_supported_matrix() -> None:
         },
     }
     assert_database_backend_caller(job)
+    assert "include-experiments" not in job["with"]
 
 
 def test_quality_lint_job_runs_all_static_quality_gates() -> None:
@@ -360,7 +400,7 @@ def test_quality_docs_job_builds_strictly_with_existing_toolchain() -> None:
 
 
 def test_quality_required_python_312_leg_validates_built_artifacts() -> None:
-    job = load_workflow("quality.yml")["jobs"]["test"]
+    job = load_workflow("quality.yml")["jobs"]["test-core"]
     steps = cast(list[dict[str, Any]], job["steps"])
     required_condition = (
         "${{ matrix.python-version == '3.12' && "
