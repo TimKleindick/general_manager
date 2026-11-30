@@ -23,8 +23,8 @@ jobs:
       - name: Verify Nginx HTTPS authentication
         run: python3 tests/packaging/smoke_example_monitoring.py -v
 
-  test:
-    name: 🧪 Run Tests
+  test-core:
+    name: Core tests
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -60,18 +60,26 @@ jobs:
           pip install pytest pytest-django pytest-cov meilisearch==0.40.0
           pip install -r requirements/chat-eval.txt
 
-      - name: Run pytest with coverage
+      - name: Run core tests
         env:
           MEILISEARCH_URL: http://127.0.0.1:7700
-        run: python3 -m pytest --cov=general_manager --cov-report=xml:coverage.xml
+          PYTHON_VERSION: ${{ matrix.python-version }}
+          COVERAGE_FILE: .coverage.core
+        run: |
+          args=(--ignore=tests/experiments)
+          if [[ "$PYTHON_VERSION" == "3.12" ]]; then
+            args+=(--cov=general_manager --cov-report=)
+          fi
+          python -m pytest "${args[@]}"
 
-      - name: Upload to Codecov
-        uses: codecov/codecov-action@e79a6962e0d4c0c17b229090214935d2e33f8354 # v6.0.1
+      - name: Save core coverage
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
         with:
-          files: coverage.xml
-          flags: unittests
-          version: v11.2.7
-          fail_ci_if_error: false
+          name: python-coverage-core
+          path: .coverage.core
+          if-no-files-found: error
+          include-hidden-files: true
 
       - id: build_distribution
         name: Build distribution
@@ -115,6 +123,111 @@ jobs:
           /tmp/general-manager-quality-venv/bin/python "$GITHUB_WORKSPACE/tests/packaging/smoke_readme_onboarding.py" "$GITHUB_WORKSPACE"
           /tmp/general-manager-quality-venv/bin/python "$GITHUB_WORKSPACE/tests/packaging/smoke_chat_eval_distribution.py" "$GITHUB_WORKSPACE/$WHEEL" "$GITHUB_WORKSPACE/$SDIST"
 
+  # These offline application scenarios use fake providers or their own SQLite
+  # runtime. Database and Python compatibility remain covered by their core suites.
+  test-experiments:
+    name: Offline experiment tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [first, remaining]
+    env:
+      FIRST_EXPERIMENT_SHARD: |-
+        tests/experiments/test_gm_eval_fixtures.py
+        tests/experiments/test_gm_eval_harness.py
+        tests/experiments/test_grounded_selector_sequence_v49.py
+        tests/experiments/test_targeted_schema_sequences.py
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package and test dependencies
+        run: |
+          pip install -e ".[file-upload-image]"
+          pip install pytest pytest-django pytest-cov meilisearch==0.40.0
+          pip install -r requirements/chat-eval.txt
+      - name: Run experiment shard
+        env:
+          SHARD: ${{ matrix.shard }}
+          COVERAGE_FILE: .coverage.experiments-${{ matrix.shard }}
+        run: |
+          split_files=()
+          while IFS= read -r path; do
+            split_files+=("$path")
+          done <<< "$FIRST_EXPERIMENT_SHARD"
+          if [[ "$SHARD" == "first" ]]; then
+            args=("${split_files[@]}")
+          else
+            args=(tests/experiments)
+            for path in "${split_files[@]}"; do
+              args+=("--ignore=$path")
+            done
+          fi
+          python -m pytest "${args[@]}" --cov=general_manager --cov-report=
+      - name: Save experiment coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage-experiments-${{ matrix.shard }}
+          path: .coverage.experiments-${{ matrix.shard }}
+          if-no-files-found: error
+          include-hidden-files: true
+
+  coverage:
+    name: Combine Python coverage
+    runs-on: ubuntu-latest
+    needs: [test-core, test-experiments]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download coverage shards
+        uses: actions/download-artifact@v4
+        with:
+          pattern: python-coverage-*
+          path: coverage-data
+          merge-multiple: true
+      - name: Produce combined coverage report
+        run: |
+          test -f coverage-data/.coverage.core
+          test -f coverage-data/.coverage.experiments-first
+          test -f coverage-data/.coverage.experiments-remaining
+          pip install pytest-cov
+          coverage combine coverage-data
+          coverage xml -o coverage.xml
+      - name: Upload to Codecov
+        uses: codecov/codecov-action@e79a6962e0d4c0c17b229090214935d2e33f8354 # v6.0.1
+        with:
+          files: coverage.xml
+          flags: unittests
+          version: v11.2.7
+          fail_ci_if_error: false
+
+  # Keep the existing required check names and fail closed for any failed shard.
+  test:
+    name: 🧪 Run Tests
+    runs-on: ubuntu-latest
+    if: ${{ always() }}
+    needs: [test-core, test-experiments, coverage]
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - name: Require all test and coverage jobs
+        env:
+          TESTS_PASSED: ${{ needs.test-core.result == 'success' && needs.test-experiments.result == 'success' && needs.coverage.result == 'success' }}
+        run: test "$TESTS_PASSED" = true
+
   database-pr-gates:
     name: 🗄️ PR ${{ matrix.database.name }} / Python ${{ matrix.python-version }}
     if: ${{ github.event_name == 'pull_request' }}
@@ -147,6 +260,7 @@ jobs:
       database-user: ${{ matrix.database.user }}
       database-driver: ${{ matrix.database.driver }}
       database-health-command: ${{ matrix.database.health-command }}
+      include-experiments: false
 
   database-release:
     name: 🗄️ Release ${{ matrix.database.name }} / Python ${{ matrix.python-version }}

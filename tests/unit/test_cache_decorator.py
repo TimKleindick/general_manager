@@ -18,7 +18,6 @@ from general_manager.cache.dependency_index import (
     end_dependency_data_change,
     invalidate_manager_cache,
     invalidate_manager_cache_for_value_change,
-    record_dependencies,
     serialize_dependency_identifier,
 )
 from general_manager.cache.dependency_publish import CachePublishAborted
@@ -1597,7 +1596,6 @@ class TestCacheDecoratorScopes(SimpleTestCase):
                 state = {"value": 2}
                 inner_calls = 0
                 parent_calls = 0
-                recorded_dependencies: list[set[tuple[str, str, str]]] = []
 
                 @cached(cache="run")
                 def inner(
@@ -1608,16 +1606,7 @@ class TestCacheDecoratorScopes(SimpleTestCase):
                     inner_calls += 1
                     return state["value"] + argument.identification["id"]
 
-                def record_parent_dependencies(
-                    key,
-                    dependencies,
-                    recorded_dependencies=recorded_dependencies,
-                ):
-                    dependency_set = set(dependencies)
-                    recorded_dependencies.append(dependency_set)
-                    record_dependencies(key, dependency_set)
-
-                @cached(cache="dependency", record_fn=record_parent_dependencies)
+                @cached(cache="dependency")
                 def parent() -> int:
                     nonlocal parent_calls
                     parent_calls += 1
@@ -1629,17 +1618,18 @@ class TestCacheDecoratorScopes(SimpleTestCase):
                     self.assertEqual(parent(), 3)
 
                 parent_key = make_cache_key(parent, (), {})
+                hit = read_dependency_cache_hit(cache, parent_key)
+                self.assertIsNotNone(hit)
+                assert hit is not None
                 self.assertEqual(
-                    recorded_dependencies,
-                    [
-                        {
-                            (
-                                "ArgumentManager",
-                                "identification",
-                                serialize_dependency_identifier({"id": 1}),
-                            )
-                        }
-                    ],
+                    hit.dependencies,
+                    {
+                        (
+                            "ArgumentManager",
+                            "identification",
+                            serialize_dependency_identifier({"id": 1}),
+                        )
+                    },
                 )
                 self.assertIn(
                     parent_key,
