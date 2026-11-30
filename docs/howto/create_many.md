@@ -151,7 +151,7 @@ The SQL path is deliberately conservative:
 | --- | --- |
 | Persistence | Canonical ORM capabilities, constructors, model save/clean methods, and ordinary model managers |
 | Database | Default database, no custom routers, and backend support for returning bulk-inserted IDs |
-| Fields | Supported built-in scalar and foreign-key fields; no files or many-to-many fields |
+| Fields | Supported built-in scalar and foreign-key fields, plus the built-in `MeasurementField`; no files or many-to-many fields |
 | Validation | Local rules and permissions; simple field/composite uniqueness; unsupported constraint, collation, or custom-field behavior falls back |
 | History | Default database-aware history configuration without custom attribution, timestamps, persistence, or history receivers |
 | Observers | Known framework receivers and public batch refresh registrations; arbitrary row or transaction-lifecycle receivers fall back |
@@ -162,7 +162,11 @@ remain authoritative under concurrent inserts. A database failure that cannot
 be associated with one row retains the batch range and original exception;
 `failure_index` may be `None`.
 
-SQL imports accept concrete field assignments. A payload assigning model methods
+SQL imports accept model field assignments. Pass measurements as normal field
+values (for example, `"1.5 t"`), not as manually prepared backing columns. The
+field converts and validates the input through its normal descriptor, and bulk
+SQL writes the resulting value and unit to both the source and history tables.
+Custom field subclasses still need the canonical path. A payload assigning model methods
 or other non-field attributes raises an indexed `CreateManyUnsupportedError`;
 disable `BulkCreate.enabled` to retain canonical attribute-assignment behavior.
 Database-generated defaults, custom collations, and foreign keys using
