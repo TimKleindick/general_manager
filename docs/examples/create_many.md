@@ -61,3 +61,32 @@ dependency cache does not receive values calculated from uncommitted imported
 rows, and savepoint rollback discards pending warm-up work. Keep the import
 transaction short, and let `create_many()` manage the framework lifecycle
 instead of calling internal cache-barrier helpers directly.
+
+## Import measurements
+
+For a writable ORM `Reading` manager with a `name` field and a built-in
+`MeasurementField(base_unit="kg")` named `mass`, pass measurements as field
+values. Configure `Reading.BulkCreate` as shown in the
+[bulk SQL guide](../howto/create_many.md#opt-into-bulk-sql), and run this in an
+initialized Django application with a user allowed to create readings:
+
+```python
+from general_manager import bulk_create_eligibility
+from myapp.managers import Reading
+
+eligibility = bulk_create_eligibility(Reading)
+print("SQL batching eligible:", eligibility.eligible, eligibility.reasons)
+
+records = [
+    {"name": "delivery-a", "mass": "1.5 t"},
+    {"name": "delivery-b", "mass": "250 kg"},
+]
+for batch in Reading.create_many(records, creator_id=user.pk):
+    print(batch.ids)
+```
+
+An ineligible manager uses canonical creation. On the SQL path, conversion and
+validation use the normal measurement field, and source and history rows both
+receive its value and unit. A custom `MeasurementField` subclass requires the
+canonical path. An invalid measurement fails and rolls back its batch; consult
+the [failure guidance](../howto/create_many.md#failures) before retrying.
