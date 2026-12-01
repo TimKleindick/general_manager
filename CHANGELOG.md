@@ -2,6 +2,24 @@
 
 <!-- version list -->
 
+## v0.94.0 (2026-12-01)
+
+### Continuous Integration
+
+- Remove redundant work from pull request tests
+  ([`cc51d20`](https://github.com/TimKleindick/general_manager/commit/cc51d204816fc55d1dc03050e9430f45b102dda5))
+
+### Features
+
+- **orm**: Support measurement fields in bulk SQL creation
+  ([`44c2be6`](https://github.com/TimKleindick/general_manager/commit/44c2be6c999047edeef3cc6ebbfb07c0dda33959))
+
+### Testing
+
+- **chat**: Decouple quota accounting from the evidence deadline
+  ([`4be3199`](https://github.com/TimKleindick/general_manager/commit/4be31990e4e5d29f250bb3a5fe1e97967b44e25b))
+
+
 ## v0.93.1 (2026-11-28)
 
 ### Bug Fixes
