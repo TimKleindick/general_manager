@@ -89,6 +89,16 @@ immutable `BulkCreateEligibility(eligible: bool, reasons: tuple[str, ...])`
 snapshot without consuming records. SQL batching requires explicit manager
 `BulkCreate` declarations and compatible validation, models, and receivers;
 ineligible managers retain canonical persistence.
+The built-in `MeasurementField` is supported by the eligible SQL path. Supply
+its ordinary field value, such as `"1.5 t"` or a `Measurement`, rather than
+constructing backing columns. Normal field conversion and validation apply;
+the value and unit are written to source and history rows. Custom field
+subclasses remain ineligible for SQL batching. A measurement with an invalid
+unit raises `CreateManyError` during iteration with the validation exception in
+`cause` and the input index in `failure_index` when attributable. The failed batch
+rolls back. See the [measurement import example](../examples/create_many.md#import-measurements)
+and [bulk creation guide](../howto/create_many.md#opt-into-bulk-sql) for eligibility
+and fallback details.
 `connect_batch_refresh_receiver(callback, on_commit=False)` registers an
 application-owned cache/refresh callback and returns a `BatchRefreshDisconnect`
 handle. By default callbacks run during mutation dispatch. With
