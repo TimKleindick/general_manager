@@ -411,7 +411,7 @@ def test_in_flight_responses_are_booked_but_waiting_roots_start_no_new_work(
         )
         prepared = PreparedPlannedTurn.for_plan(
             ValidatedPlan("read", tuple(_task(f"task_{i}") for i in range(3))),
-            replace(_settings(max_concurrent_tasks=2), evidence_timeout_seconds=0.5),
+            _settings(max_concurrent_tasks=2),
             user_text="show parts",
         )
         events = await _collect(
@@ -425,13 +425,15 @@ def test_in_flight_responses_are_booked_but_waiting_roots_start_no_new_work(
                     or {"status": "success", "data": []},
                     enforce_rate_limit=enforce_chat_rate_limit,
                 ),
+                # This test checks quota accounting, not the evidence deadline.
+                clock=lambda: 0.0,
             )
         )
         assert events[-1]["code"] == "rate_limited"
 
     with _quota(1):
         cache.clear()
-        asyncio.run(scenario())
+        asyncio.run(asyncio.wait_for(scenario(), timeout=10.0))
         assert cache.get("general_manager:chat_rate_limit:anonymous:tokens") == 4
     assert len(provider_calls) == 2
     assert tool_calls == []
