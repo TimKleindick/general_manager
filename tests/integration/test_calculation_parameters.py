@@ -10,6 +10,7 @@ from django.db.models import CharField
 from general_manager.api.graphql import GraphQL
 from general_manager.api.property import graph_ql_property
 from general_manager.bucket.calculation_bucket import CalculationBucket
+from general_manager.cache.run_context import ensure_calculation_run_context
 from general_manager.interface import CalculationInterface, DatabaseInterface
 from general_manager.interface.base_interface import MissingInputArgumentsError
 from general_manager.manager import CalculationParameter, GeneralManager, Input
@@ -33,6 +34,7 @@ class TestCalculationParameters(GeneralManagerTransactionTestCase):
                 start_month = CalculationParameter(date)
                 end_month = CalculationParameter(date)
                 factor = CalculationParameter(int, default=1)
+                label = CalculationParameter(str, default="")
 
             class Permission(OverrideManagerPermission):
                 __read__: ClassVar[list[str]] = ["public"]
@@ -82,6 +84,36 @@ class TestCalculationParameters(GeneralManagerTransactionTestCase):
         assert CalculationBucket(self.Required).with_parameters(
             start_month=date(2026, 1, 1)
         )[0].start_month == date(2026, 1, 1)
+
+    def test_deriving_explicitly_empty_bucket_does_not_enumerate_inputs(self) -> None:
+        class ManualWindow(GeneralManager):
+            class Interface(CalculationInterface):
+                edition = Input(int)
+                start_month = CalculationParameter(date, required=True)
+
+        empty = CalculationBucket(ManualWindow).none()
+        assert empty.with_parameters(start_month=date(2026, 1, 1)).count() == 0
+        assert empty.filter(edition=2026).count() == 0
+
+    def test_rebinding_reevaluates_a_cached_empty_property_filter(self) -> None:
+        self.Plant.Factory.create(name="Plant one")
+        series = CalculationBucket(self.Series).filter(edition=2026, totals=3)
+        assert series.count() == 0
+        assert series.with_parameters(end_month=date(2026, 2, 1)).count() == 1
+
+    def test_index_and_projection_do_not_confuse_equal_raw_parameters(self) -> None:
+        self.Plant.Factory.create(name="Plant one")
+        base = CalculationBucket(self.Series).filter(edition=2026)
+        integer = base.with_parameters(label=1)
+        decimal = base.with_parameters(label=1.0)
+        assert integer != decimal
+        with ensure_calculation_run_context():
+            integer_index = integer.index_by("edition")
+            assert integer_index[2026].label == "1"
+            assert decimal.index_by("edition")[2026].label == "1.0"
+            assert base.with_parameters(label=1).index_by("edition") is integer_index
+            assert integer.values_list("label", flat=True) == ("1",)
+            assert decimal.values_list("label", flat=True) == ("1.0",)
 
     def test_root_and_reverse_relation_with_two_independent_windows(self) -> None:
         plant = self.Plant.Factory.create(name="Plant one")

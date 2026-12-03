@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 from collections.abc import Hashable, Iterable, Iterator, Mapping
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
+from math import isnan
 from types import UnionType
 from itertools import islice
 from typing import (
@@ -41,6 +43,10 @@ from general_manager.manager.input import (
     Input,
     InputDomain,
     _prepare_normalized_identification,
+)
+from general_manager.utils._cache_key_encoder import (
+    UnsupportedCacheKeyValueError,
+    encode_cache_key_value,
 )
 from general_manager.utils.filter_parser import (
     FilterFunction,
@@ -319,6 +325,10 @@ class CalculationBucket(Bucket[GeneralManagerType]):
             bucket._allowed_identifications = [
                 dict(identification) for identification in self._allowed_identifications
             ]
+            if not self._allowed_identifications:
+                # Only carry forward an explicitly empty population. Cached
+                # property matches may change after rebinding parameters.
+                bucket._data = []
         return bucket
 
     def __eq__(self, other: object) -> bool:
@@ -335,12 +345,14 @@ class CalculationBucket(Bucket[GeneralManagerType]):
         if not isinstance(other, self.__class__):
             return False
         other._ensure_as_of_compatible()
+        if self is other:
+            return True
         return (
             self.filter_definitions == other.filter_definitions
             and self.exclude_definitions == other.exclude_definitions
             and self._filter_call_groups == other._filter_call_groups
             and self._exclude_call_groups == other._exclude_call_groups
-            and self._parameters == other._parameters
+            and self._parameter_cache_key() == other._parameter_cache_key()
             and self._manager_class == other._manager_class
         )
 
@@ -1212,6 +1224,28 @@ class CalculationBucket(Bucket[GeneralManagerType]):
             return None
         return self._sort_fields
 
+    def _parameter_cache_key(self) -> Hashable:
+        """Distinguish raw scalars without invoking input coercion or callbacks."""
+        if not self._parameters:
+            return ()
+        for value in self._parameters.values():
+            if value is not None and type(value) not in (
+                str,
+                bool,
+                int,
+                float,
+                Decimal,
+                date,
+                datetime,
+            ):
+                return object()  # Unknown coercion: do not reuse cached results.
+            if type(value) is float and isnan(value):
+                return object()  # The tagged encoder does not preserve NaN payloads.
+        try:
+            return freeze_bucket_index_value(encode_cache_key_value(self._parameters))
+        except (UnsupportedCacheKeyValueError, ValueError):
+            return object()  # Custom timezones and unencodable values cannot share.
+
     def _bucket_index_source_signature(self) -> Hashable:
         """Return a stable signature for equivalent calculation bucket plans."""
         self._ensure_as_of_compatible()
@@ -1223,8 +1257,8 @@ class CalculationBucket(Bucket[GeneralManagerType]):
             freeze_bucket_index_value(self._filter_call_groups),
             freeze_bucket_index_value(self._exclude_call_groups),
             freeze_bucket_index_value(self._allowed_identifications),
+            *((self._parameter_cache_key(),) if self._parameters else ()),
             self._normalized_sort_key(),
-            freeze_bucket_index_value(self._parameters),
         )
 
     def _sort_uses_only_inputs(self, sort_key: tuple[str, ...] | None) -> bool:
