@@ -2,6 +2,24 @@
 
 <!-- version list -->
 
+## v0.95.0 (2026-12-03)
+
+### Bug Fixes
+
+- **calculation**: Isolate parameterized bucket results
+  ([`07820b9`](https://github.com/TimKleindick/general_manager/commit/07820b9b79178cda41c6b076304630f8f41643ba))
+
+### Features
+
+- **calculation**: Bind series parameters independently of filters
+  ([`7e8eed8`](https://github.com/TimKleindick/general_manager/commit/7e8eed8cf1e7de610601613a421d05287861ff2c))
+
+### Testing
+
+- Cover calculation parameter guardrails
+  ([`15483ae`](https://github.com/TimKleindick/general_manager/commit/15483aefd1dbc771decc221b09f85ff5c3fdd226))
+
+
 ## v0.94.0 (2026-12-01)
 
 ### Continuous Integration
