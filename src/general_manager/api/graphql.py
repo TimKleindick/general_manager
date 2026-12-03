@@ -1515,6 +1515,7 @@ class GraphQL:
                     "page": graphene.Int(),
                     "page_size": graphene.Int(),
                 }
+                attributes.update(GraphQL._calculation_parameter_arguments(field_type))
                 filter_options = GraphQL._create_filter_options(field_type)
                 if filter_options:
                     attributes["filter"] = graphene.Argument(filter_options)
@@ -2151,6 +2152,31 @@ class GraphQL:
             lazy_page=True,
         )
 
+    @staticmethod
+    def _calculation_parameter_arguments(
+        manager_class: type[GeneralManager],
+    ) -> GraphQLFieldMap:
+        """Expose typed list-time arguments separately from result filters."""
+        parameters = getattr(manager_class.Interface, "parameter_fields", {})
+        if not parameters:
+            return {}
+        parameter_input = type(
+            f"{manager_class.__name__}Parameters",
+            (graphene.InputObjectType,),
+            {
+                name: graphene.InputField(
+                    GraphQL._map_field_to_graphene_base_type(field.type),
+                    required=field.required,
+                )
+                for name, field in parameters.items()
+            },
+        )
+        return {
+            "parameters": graphene.Argument(
+                parameter_input, required=any(p.required for p in parameters.values())
+            )
+        }
+
     @classmethod
     def _list_arguments(
         cls,
@@ -2165,6 +2191,7 @@ class GraphQL:
             "page": graphene.Int(),
             "page_size": graphene.Int(),
         }
+        arguments.update(cls._calculation_parameter_arguments(general_manager_class))
         filter_options = cls._create_filter_options(general_manager_class)
         if filter_options:
             arguments["filter"] = graphene.Argument(filter_options)

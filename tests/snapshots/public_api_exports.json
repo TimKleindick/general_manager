@@ -16,6 +16,10 @@
       "general_manager.interface.interfaces.calculation",
       "CalculationInterface"
     ],
+    "CalculationParameter": [
+      "general_manager.manager.input",
+      "CalculationParameter"
+    ],
     "CreateManyBatchResult": [
       "general_manager.manager.bulk_create",
       "CreateManyBatchResult"
@@ -858,6 +862,10 @@
     ]
   },
   "general_manager.manager": {
+    "CalculationParameter": [
+      "general_manager.manager.input",
+      "CalculationParameter"
+    ],
     "CreateManyBatchResult": [
       "general_manager.manager.bulk_create",
       "CreateManyBatchResult"

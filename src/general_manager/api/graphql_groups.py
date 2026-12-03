@@ -89,6 +89,8 @@ def eligible_group_key_fields(
         return {}
     result: dict[str, Mapping[str, object]] = {}
     for field_name, field_info in get_attribute_types().items():
+        if field_info.get("is_calculation_parameter") is True:
+            continue
         field_type = field_info["type"]
         if field_info.get("relation_kind") == "collection" or _is_collection_type(
             field_type

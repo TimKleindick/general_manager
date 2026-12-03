@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 __all__ = [
+    "CalculationParameter",
     "CreateManyBatchResult",
     "CreateManyError",
     "CreateManyInvalidBatchSizeError",
@@ -20,6 +21,7 @@ __all__ = [
     "graph_ql_property",
 ]
 
+from general_manager.manager.input import CalculationParameter
 from general_manager.manager.bulk_create import CreateManyBatchResult
 from general_manager.manager.bulk_create import CreateManyError
 from general_manager.manager.bulk_create import CreateManyInvalidBatchSizeError

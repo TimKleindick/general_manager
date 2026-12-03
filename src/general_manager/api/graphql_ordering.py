@@ -76,6 +76,8 @@ def sortable_field_paths(
     paths: dict[str, str] = {}
     interface = manager_class.Interface
     for field_name, field_info in interface.get_attribute_types().items():
+        if field_info.get("is_calculation_parameter") is True:
+            continue
         field_type = field_info["type"]
         related_manager = resolve_general_manager_type(field_type, manager_registry)
         if related_manager is None:
@@ -93,7 +95,10 @@ def sortable_field_paths(
             related_name,
             related_info,
         ) in related_manager.Interface.get_attribute_types().items():
-            if related_info.get("relation_kind") == "collection":
+            if (
+                related_info.get("relation_kind") == "collection"
+                or related_info.get("is_calculation_parameter") is True
+            ):
                 continue
             if (
                 resolve_general_manager_type(related_info["type"], manager_registry)

@@ -46,6 +46,7 @@ from general_manager.utils.filter_parser import (
     FilterFunction,
     ParsedFilters,
     ParsedFilterCriteria,
+    UnknownInputFieldError,
     _SUPPORTED_LOOKUPS,
     create_filter_function,
     parse_filters,
@@ -235,7 +236,17 @@ class CalculationBucket(Bucket[GeneralManagerType]):
         interface_class = manager_class.Interface
         if not issubclass(interface_class, CalculationInterface):
             raise InvalidCalculationInterfaceError()
-        self.input_fields = interface_class.input_fields
+        self._parameter_fields = interface_class.parameter_fields
+        self._parameters: Combination = {}
+        self.input_fields = (
+            {
+                name: field
+                for name, field in interface_class.input_fields.items()
+                if name not in self._parameter_fields
+            }
+            if self._parameter_fields
+            else interface_class.input_fields
+        )
         self.filter_definitions = (
             {} if filter_definitions is None else filter_definitions
         )
@@ -301,6 +312,7 @@ class CalculationBucket(Bucket[GeneralManagerType]):
             filter_call_groups,
             exclude_call_groups,
         )
+        bucket._parameters = self._parameters.copy()
         bucket._sort_fields = sort_fields
         bucket._effective_search_date = self._effective_search_date
         if self._allowed_identifications is not None:
@@ -328,6 +340,7 @@ class CalculationBucket(Bucket[GeneralManagerType]):
             and self.exclude_definitions == other.exclude_definitions
             and self._filter_call_groups == other._filter_call_groups
             and self._exclude_call_groups == other._exclude_call_groups
+            and self._parameters == other._parameters
             and self._manager_class == other._manager_class
         )
 
@@ -353,6 +366,7 @@ class CalculationBucket(Bucket[GeneralManagerType]):
                 "allowed_identifications": self._allowed_identifications,
                 "effective_search_date": self._effective_search_date,
                 "sort_fields": self._sort_fields,
+                "parameters": self._parameters,
             },
         )
 
@@ -375,6 +389,7 @@ class CalculationBucket(Bucket[GeneralManagerType]):
             "datetime | None", state.get("effective_search_date")
         )
         self._sort_fields = cast(tuple[str, ...], state.get("sort_fields", ()))
+        self._parameters = cast(Combination, state.get("parameters", {}))
         possible_values = self.transform_properties_to_input_fields(
             self._manager_class.Interface.get_graph_ql_properties(), self.input_fields
         )
@@ -617,6 +632,39 @@ class CalculationBucket(Bucket[GeneralManagerType]):
 
         return parsed_inputs
 
+    def with_parameters(
+        self, **parameters: object
+    ) -> CalculationBucket[GeneralManagerType]:
+        """Return a lazy copy applying these arguments to every selected calculation."""
+        self._ensure_as_of_compatible()
+        unknown = set(parameters) - self._parameter_fields.keys()
+        if unknown:
+            raise UnknownInputFieldError(sorted(unknown)[0])
+        if not parameters:
+            return self.all()
+        bucket = self._derive(
+            filter_definitions=self.filter_definitions,
+            exclude_definitions=self.exclude_definitions,
+            filter_call_groups=self._filter_call_groups,
+            exclude_call_groups=self._exclude_call_groups,
+            sort_fields=self._sort_fields,
+        )
+        bucket._parameters.update(parameters)
+        return bucket
+
+    def _ensure_required_parameters(self) -> None:
+        missing = {
+            name
+            for name, parameter in self._parameter_fields.items()
+            if parameter.required and self._parameters.get(name) is None
+        }
+        if missing:
+            from general_manager.interface.base_interface import (
+                MissingInputArgumentsError,
+            )
+
+            raise MissingInputArgumentsError(missing)
+
     def filter(self, **kwargs: object) -> CalculationBucket[GeneralManagerType]:
         """
         Add additional filters and return a new calculation bucket.
@@ -740,7 +788,9 @@ class CalculationBucket(Bucket[GeneralManagerType]):
                 tuple(
                     resolve_calculation_input_value(
                         interface_class,
-                        self._normalized_constructor_values(identification),
+                        self._normalized_constructor_values(
+                            {**identification, **self._parameters}
+                        ),
                         field,
                         resolved_values,
                     )
@@ -1174,6 +1224,7 @@ class CalculationBucket(Bucket[GeneralManagerType]):
             freeze_bucket_index_value(self._exclude_call_groups),
             freeze_bucket_index_value(self._allowed_identifications),
             self._normalized_sort_key(),
+            freeze_bucket_index_value(self._parameters),
         )
 
     def _sort_uses_only_inputs(self, sort_key: tuple[str, ...] | None) -> bool:
@@ -1245,7 +1296,9 @@ class CalculationBucket(Bucket[GeneralManagerType]):
         return _prepare_normalized_identification(self._manager_class, combination)
 
     def _construct_manager(self, combination: Combination) -> GeneralManagerType:
-        return self._manager_class(**self._normalized_constructor_values(combination))
+        return self._manager_class(
+            **self._normalized_constructor_values({**combination, **self._parameters})
+        )
 
     def _manager_combinations(
         self,
@@ -1290,6 +1343,7 @@ class CalculationBucket(Bucket[GeneralManagerType]):
 
         self._ensure_as_of_compatible()
         if self._data is None:
+            self._ensure_required_parameters()
             from general_manager.cache.run_context import ensure_calculation_run_context
 
             with ensure_calculation_run_context():
