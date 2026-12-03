@@ -842,6 +842,8 @@ def create_filter_options(
     filter_fields: dict[str, GrapheneFieldType] = {}
     filter_contracts: dict[str, dict[str, str]] = {}
     for attr_name, attr_info in field_type.Interface.get_attribute_types().items():
+        if attr_info.get("is_calculation_parameter") is True:
+            continue
         # Native constructor selections do not add a new GraphQL filter language.
         input_field = getattr(field_type.Interface, "input_fields", {}).get(attr_name)
         if getattr(input_field, "is_collection", False) is True:

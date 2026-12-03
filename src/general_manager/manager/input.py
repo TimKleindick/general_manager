@@ -1239,6 +1239,62 @@ class Input(Generic[INPUT_TYPE]):
         )
 
 
+class InvalidCalculationParameterError(TypeError):
+    """An invalid calculation parameter declaration."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Invalid CalculationParameter: {reason}.")
+
+    @classmethod
+    def scalar_required(cls) -> "InvalidCalculationParameterError":
+        """Reject domains that are not supported scalar argument types."""
+        return cls("expected a scalar type")
+
+    @classmethod
+    def required_has_default(cls) -> "InvalidCalculationParameterError":
+        """Reject contradictory default and required rules."""
+        return cls("required parameters cannot have defaults")
+
+    @classmethod
+    def depends_on_parameter(cls, name: str) -> "InvalidCalculationParameterError":
+        """An argument cannot change enumeration of the series population."""
+        return cls(f"enumerated input {name!r} cannot depend on a parameter")
+
+
+class CalculationParameter(Input[INPUT_TYPE]):
+    """A scalar argument applied to each selected calculation, not a row filter.
+
+    Parameters use normal Input coercion and validation. Their values are part
+    of the effective calculation/cache key, never of the bucket's input domain.
+    """
+
+    def __init__(
+        self,
+        type: INPUT_TYPE,
+        *,
+        required: bool = False,
+        default: object = None,
+        min_value: ScalarConstraint | None = None,
+        max_value: ScalarConstraint | None = None,
+        validator: Validator | None = None,
+        normalizer: Normalizer | None = None,
+    ) -> None:
+        """Declare a scalar parameter and its optional constructor default."""
+        if type not in (str, bool, int, float, Decimal, date, datetime):
+            raise InvalidCalculationParameterError.scalar_required()
+        if required and default is not None:
+            raise InvalidCalculationParameterError.required_has_default()
+        super().__init__(
+            type,
+            required=required,
+            min_value=min_value,
+            max_value=max_value,
+            validator=validator,
+            normalizer=normalizer,
+        )
+        self.default = default
+
+
 def _prepare_normalized_identification(
     manager_type: type[GeneralManager],
     identification: Mapping[str, object],

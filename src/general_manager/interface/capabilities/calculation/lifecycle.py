@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, ClassVar
 
 from general_manager.bucket.calculation_bucket import CalculationBucket
 from general_manager.manager.general_manager import GeneralManager
-from general_manager.manager.input import Input
+from general_manager.manager.input import (
+    CalculationParameter,
+    Input,
+    InvalidCalculationParameterError,
+)
 from general_manager.utils.executable_contract import executable_signature
 
 from ..base import CapabilityName
@@ -65,6 +69,11 @@ class CalculationReadCapability(BaseCapability):
                 "is_editable": False,
                 "is_required": field.required,
                 "is_derived": False,
+                **(
+                    {"is_calculation_parameter": True}
+                    if isinstance(field, CalculationParameter)
+                    else {}
+                ),
             }
             for name, field in interface_cls.input_fields.items()
         }
@@ -303,11 +312,25 @@ class CalculationLifecycleCapability(BaseCapability):
                 if isinstance(value, Input):
                     input_fields[key] = value
 
+            parameters = {
+                key: field
+                for key, field in input_fields.items()
+                if isinstance(field, CalculationParameter)
+            }
+            for key, field in input_fields.items():
+                if key not in parameters and any(
+                    dependency in parameters for dependency in field.depends_on
+                ):
+                    raise InvalidCalculationParameterError.depends_on_parameter(key)
+
             attrs["_interface_type"] = interface._interface_type
             interface_cls = type(
                 interface.__name__,
                 (interface,),
-                {"input_fields": input_fields},
+                {
+                    "input_fields": input_fields,
+                    "parameter_fields": parameters,
+                },
             )
             attrs["Interface"] = interface_cls
             return attrs, interface_cls, None

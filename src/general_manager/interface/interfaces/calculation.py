@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import ClassVar, Literal
 
 from general_manager.interface.base_interface import InterfaceBase
-from general_manager.manager.input import Input
+from general_manager.manager.input import CalculationParameter, Input
 from general_manager.interface.bundles.calculation import CALCULATION_CORE_CAPABILITIES
 from general_manager.interface.capabilities.base import CapabilityName
 from general_manager.interface.capabilities.configuration import CapabilityConfigEntry
@@ -43,7 +43,17 @@ class CalculationInterface(InterfaceBase):
     _interface_type: ClassVar[str] = "calculation"
     _as_of_behavior: ClassVar[Literal["transparent"]] = "transparent"
     input_fields: ClassVar[dict[str, Input[type[object]]]]
+    parameter_fields: ClassVar[dict[str, CalculationParameter[type[object]]]] = {}
     _resolved_input_values: dict[str, object]
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Supply explicitly declared defaults without overwriting a provided value."""
+        if self.parameter_fields:
+            positional = set(tuple(self.input_fields)[: len(args)])
+            for name, parameter in self.parameter_fields.items():
+                if parameter.default is not None and name not in positional:
+                    kwargs.setdefault(name, parameter.default)
+        super().__init__(*args, **kwargs)
 
     configured_capabilities: ClassVar[tuple[CapabilityConfigEntry, ...]] = (
         CALCULATION_CORE_CAPABILITIES,

@@ -329,3 +329,60 @@ not supply the missing values. The validator supplies the
 dependency-aware rule. If you omit `depends_on`, callable parameter names are
 used as dependencies; specifying it explicitly is clearer when callbacks accept
 optional or keyword-only arguments.
+
+## Bind parameters to a calculation series
+
+Use `Input` for the values that identify and enumerate the series, such as a
+process chain and plan edition. Use `CalculationParameter` for scalar arguments
+applied to each selected series, such as window boundaries or an allocation
+override. These arguments do not add combinations and cannot be used as
+`filter` or `exclude` operands. A parameter cannot define the domain of an
+enumerated input.
+
+```python
+from datetime import date
+
+from general_manager import CalculationParameter
+from general_manager.bucket import CalculationBucket
+
+# Inside the existing CalculationInterface:
+# start_month = CalculationParameter(date)
+# end_month = CalculationParameter(date)
+# allocation_rate = CalculationParameter(float)
+
+series = ProcessChainVolumePlanSeries(
+    process_chain=chain,
+    budget_year=2026,
+    start_month=date(2026, 1, 1),
+)
+bucket = CalculationBucket(ProcessChainVolumePlanSeries).filter(
+    process_chain=chain, budget_year=2026,
+).with_parameters(start_month=date(2026, 1, 1))
+```
+
+Omitted optional parameters default to `None`, or to the scalar declared with
+`default=`. Supplying `None` explicitly does not request the declared default.
+Use `required=True` to require an argument. `with_parameters()` returns a new
+lazy calculation bucket; further filter and sort calls preserve the bound
+values. Bucket counts and pagination still refer to series, not to the
+data points inside a series. A calculation's cache key includes the effective
+parameter values.
+
+GraphQL list fields backed by a calculation bucket, including generated reverse
+relations, accept a typed `parameters` input in addition to `filter`. Single
+manager queries continue to accept flat constructor arguments. An already
+materialized relation is not rebuilt from request parameters.
+
+```graphql
+processChainVolumePlanSeriesList(
+  filter: {budgetYear: 2026}
+  parameters: {startMonth: "2026-01-01", endMonth: "2026-12-01"}
+) {
+  items { budgetYear summarySeries { month volume } }
+}
+```
+
+The manager defines what the parameters mean. For a windowed series, compute
+details and totals from the same window. Bounds on result points do not change
+row permissions, and a series with no points in the selected window can still
+be returned with an empty result.

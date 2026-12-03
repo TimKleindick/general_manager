@@ -7,6 +7,7 @@ __all__ = [
     "BatchRefreshDisconnect",
     "BulkCreateEligibility",
     "CalculationInterface",
+    "CalculationParameter",
     "CreateManyBatchResult",
     "CreateManyError",
     "CreateManyInvalidBatchSizeError",
@@ -57,6 +58,7 @@ from general_manager.permission.manager_based_permission import (
 from general_manager.cache.batch_refresh import BatchRefreshDisconnect
 from general_manager.interface.capabilities.orm.bulk import BulkCreateEligibility
 from general_manager.interface.interfaces.calculation import CalculationInterface
+from general_manager.manager.input import CalculationParameter
 from general_manager.manager.bulk_create import CreateManyBatchResult
 from general_manager.manager.bulk_create import CreateManyError
 from general_manager.manager.bulk_create import CreateManyInvalidBatchSizeError

@@ -124,6 +124,13 @@ class GroupedFieldPermissionError(GraphQLError):
         super().__init__(f"Permission denied to read grouped field '{field_name}'.")
 
 
+class CalculationParameterSourceError(GraphQLError):
+    """Parameters cannot turn a materialized collection back into a domain."""
+
+    def __init__(self) -> None:
+        super().__init__("Parameters require a lazy calculation relation.")
+
+
 class UnsupportedGroupedFieldError(GraphQLError):
     """Raised when an entity-only GraphQL field is selected on a group."""
 
@@ -1843,6 +1850,7 @@ def create_list_resolver(
         page_size: int | None = None,
         group_by: list[str] | None = None,
         include_inactive: bool = False,
+        parameters: Mapping[str, object] | None = None,
     ) -> ListResolverPayload:
         """Resolve one authorized list request before grouping, sorting, and paging."""
         effective_pagination = normalize_pagination(page, page_size)
@@ -1993,6 +2001,10 @@ def create_list_resolver(
                 manager_class, plan
             )
             permission_plan = get_read_permission_filter(manager_class, info)
+            if parameters and permission_plan.decision != "deny_all":
+                if not isinstance(base_queryset, CalculationBucket):
+                    raise CalculationParameterSourceError()
+                base_queryset = base_queryset.with_parameters(**parameters)
             if permission_plan.decision != "deny_all" and (
                 input_plan.filters
                 or input_plan.excludes
