@@ -1,8 +1,9 @@
 """Calculation parameters bind a result without expanding the selected population."""
 
-from datetime import date
+from datetime import date, datetime, timedelta, tzinfo
 from types import SimpleNamespace
 from typing import ClassVar
+from unittest.mock import patch
 
 import pytest
 from django.db.models import CharField
@@ -14,6 +15,7 @@ from general_manager.cache.run_context import ensure_calculation_run_context
 from general_manager.interface import CalculationInterface, DatabaseInterface
 from general_manager.interface.base_interface import MissingInputArgumentsError
 from general_manager.manager import CalculationParameter, GeneralManager, Input
+from general_manager.manager.input import InvalidCalculationParameterError
 from general_manager.permission import OverrideManagerPermission
 from general_manager.utils.testing import GeneralManagerTransactionTestCase
 
@@ -189,8 +191,6 @@ class TestCalculationParameters(GeneralManagerTransactionTestCase):
             CalculationBucket(self.Series).with_parameters(typo=1)
 
     def test_parameters_do_not_restore_denied_series(self) -> None:
-        from unittest.mock import patch
-
         self.Plant.Factory.create(name="Plant one")
         with patch.object(self.Series.Permission, "__read__", ["isAuthenticated"]):
             result = GraphQL.get_schema().execute(
@@ -208,3 +208,72 @@ class TestCalculationParameters(GeneralManagerTransactionTestCase):
         assert result.data == {
             "parameterSeriesList": {"pageInfo": {"totalCount": 0}, "items": []}
         }
+
+    def test_invalid_parameter_declarations_fail_at_definition(self) -> None:
+        with pytest.raises(InvalidCalculationParameterError, match="expected a scalar"):
+            CalculationParameter(self.Plant)
+        with pytest.raises(
+            InvalidCalculationParameterError, match="cannot have defaults"
+        ):
+            CalculationParameter(int, required=True, default=2026)
+        with pytest.raises(
+            InvalidCalculationParameterError,
+            match=r"edition.*cannot depend on a parameter",
+        ):
+
+            class InvalidSeries(GeneralManager):
+                class Interface(CalculationInterface):
+                    start_month = CalculationParameter(date)
+                    edition = Input(int, depends_on=["start_month"])
+
+    def test_empty_binding_preserves_parameters_and_filters(self) -> None:
+        self.Plant.Factory.create(name="Plant one")
+        bound = (
+            CalculationBucket(self.Series)
+            .filter(edition=2027)
+            .with_parameters(factor=2)
+        )
+        copied = bound.with_parameters()
+        assert copied is not bound
+        assert copied == bound
+        assert copied[0].edition == 2027
+        assert copied[0].totals == 42
+        assert copied.with_parameters(factor=3)[0].totals == 63
+        assert bound[0].totals == 42
+
+    def test_unencodable_raw_values_do_not_share_same_run_indexes(self) -> None:
+        class CustomUtc(tzinfo):
+            def utcoffset(self, dt: datetime | None) -> timedelta:
+                return timedelta(0)
+
+        self.Plant.Factory.create(name="Plant one")
+        base = CalculationBucket(self.Series).filter(edition=2026)
+        for value in (
+            b"source",
+            float("nan"),
+            datetime(2026, 1, 1, tzinfo=CustomUtc()),
+        ):
+            with self.subTest(value=value), ensure_calculation_run_context():
+                first = base.with_parameters(label=value)
+                second = base.with_parameters(label=value)
+                assert first == first
+                first_index = first.index_by("edition")
+                second_index = second.index_by("edition")
+                assert first_index is not second_index
+                assert first_index[2026].label == second_index[2026].label == str(value)
+
+    def test_graphql_parameters_reject_materialized_series(self) -> None:
+        plant = self.Plant.Factory.create(name="Plant one")
+        bound = CalculationBucket(self.Series).filter(edition=2026)
+        snapshot = bound.with_instances([self.Series(plant=plant, edition=2026)])
+        schema = GraphQL.get_schema()
+        with patch.object(self.Series, "all", return_value=snapshot):
+            result = schema.execute(
+                "{ parameterSeriesList(parameters: {factor: 2}) { items { totals } } }",
+                context_value=SimpleNamespace(user=1),
+            )
+        assert result.errors
+        assert (
+            result.errors[0].message
+            == "Parameters require a lazy calculation relation."
+        )
