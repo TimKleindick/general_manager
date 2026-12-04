@@ -246,3 +246,26 @@ def test_budget_stop_does_not_skip_the_other_catalog_variant(monkeypatch):
     assert attempted == [False, True]
     assert len(report["results"]) == 2
     assert not report["complete"]
+
+
+def test_foreign_product_import_is_rejected_before_provider(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from experiments.siwc_eval import persistent_auth
+
+    monkeypatch.setattr(
+        live,
+        "find_spec",
+        lambda _name: SimpleNamespace(origin="/foreign/general_manager/__init__.py"),
+    )
+    monkeypatch.setattr(
+        persistent_auth, "saved_session", lambda **_kw: pytest.fail("foreign source")
+    )
+    with pytest.raises(ValueError, match="from this checkout"):
+        live.run_local(
+            _request("E001"),
+            model="model",
+            max_requests=4,
+            output=tmp_path / "out",
+            confirm_live=True,
+        )
+    assert not (tmp_path / "out").exists()

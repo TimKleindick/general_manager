@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
 import json
+from importlib.util import find_spec
 from pathlib import Path
 import sys
 from typing import Any
@@ -81,6 +82,21 @@ class BudgetedTransport:
         async with aclosing(self.transport.stream(body)) as events:
             async for event in events:
                 yield event
+
+
+def _local_source() -> Path:
+    """Identify what the experiment will actually exercise."""
+    source = (
+        Path(__file__).resolve().parents[2] / "src" / "general_manager" / "__init__.py"
+    )
+    spec = find_spec("general_manager")
+    if spec is None or spec.origin is None or Path(spec.origin).resolve() != source:
+        message = (
+            "live eval must import GeneralManager from this checkout; "
+            "use an isolated Python environment and PYTHONPATH=src:."
+        )
+        raise ValidationError(message)
+    return source
 
 
 def _fixture_key(case: Mapping[str, Any]) -> tuple[int, str, str]:
@@ -181,6 +197,7 @@ def run_local(
     if output is None or output.exists() or output.is_symlink():
         message = "live requires --output pointing to a fresh directory"
         raise ValidationError(message)
+    source = _local_source()
     if not confirm_live and not _confirm(
         request["case_ids"], model, max_requests, compare_catalog=compare_catalog
     ):
@@ -197,6 +214,7 @@ def run_local(
     report: dict[str, Any] = {
         "mode": "live",
         "provider": "chatgpt-plan",
+        "product_source": str(source.relative_to(Path(__file__).resolve().parents[2])),
         "comparison": "catalog" if compare_catalog else None,
         "model": model,
         "max_requests": max_requests,

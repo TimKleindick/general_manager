@@ -116,7 +116,8 @@ interrupted response, or unsupported answer is not a successful comparison.
 
 The live command requires a fresh report directory. Confirm at the prompt or use
 `--confirm-live` to explicitly start with an already connected ChatGPT account.
-The latter never opens a sign-in flow. It uses Sign in with ChatGPT only, with no Azure or API-key
+The latter never opens a sign-in flow. Use an isolated environment with this
+checkout's `src` first, not an installed copy of GeneralManager. It uses Sign in with ChatGPT only, with no Azure or API-key
 fallback and no automatic transport retries. All roles share the explicitly
 chosen 1-16 request limit and the 512 KiB total request-body limit; individual
 request bodies cannot exceed 128 KiB. These are local input and request-count
