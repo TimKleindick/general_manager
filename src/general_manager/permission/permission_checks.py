@@ -241,6 +241,23 @@ def _permission_public(
     return True
 
 
+def _deny_all_permission_filter(
+    _user: AbstractBaseUser | AnonymousUser, _config: list[str]
+) -> PermissionFilterResult:
+    """Deny every row without evaluating individual instances."""
+    return PermissionFilterDecision.DENY_ALL
+
+
+@register_permission("denyAll", permission_filter=_deny_all_permission_filter)
+def _permission_deny_all(
+    _instance: PermissionSubject,
+    _user: AbstractBaseUser | AnonymousUser,
+    _config: list[str],
+) -> bool:
+    """Deny this permission without inspecting the instance or user."""
+    return False
+
+
 def _matches_permission_filter(
     _user: AbstractBaseUser | AnonymousUser, config: list[str]
 ) -> PermissionFilterResult:

@@ -605,6 +605,40 @@ class ManagerBasedPermissionTests(TestCase):
         self.assertEqual(plan.instance_check_reasons, ())
         self.assertEqual(plan.decision, "allow_all")
 
+    def test_deny_all_blocks_crud_without_disabling_superuser_bypass(self) -> None:
+        class ClosedPermission(AdditiveManagerPermission):
+            __read__: ClassVar[list[str]] = ["denyAll"]
+            __create__: ClassVar[list[str]] = ["denyAll"]
+            __update__: ClassVar[list[str]] = ["denyAll"]
+            __delete__: ClassVar[list[str]] = ["denyAll"]
+
+        for user in (self.anonymous_user, self.user, self.admin_user, self.superuser):
+            with self.subTest(user=user):
+                permission = ClosedPermission(self.mock_instance, user)
+                expected = user is self.superuser
+                for action in ("create", "read", "update", "delete"):
+                    self.assertEqual(
+                        permission.check_permission(action, "id"), expected
+                    )
+                    self.assertEqual(
+                        permission.check_operation_permission(action), expected
+                    )
+                plan = permission.get_read_permission_plan()
+                self.assertEqual(plan.decision, "allow_all" if expected else "deny_all")
+                self.assertFalse(plan.requires_instance_check)
+
+    def test_deny_all_is_a_normal_expression_and_can_gate_one_field(self) -> None:
+        class FieldPermission(AdditiveManagerPermission):
+            __read__: ClassVar[list[str]] = ["public&denyAll", "public"]
+            __update__: ClassVar[list[str]] = ["public"]
+            secret: ClassVar[dict[str, list[str]]] = {"update": ["denyAll"]}
+
+        permission = FieldPermission(self.mock_instance, self.user)
+        self.assertTrue(permission.check_permission("read", "id"))
+        self.assertEqual(permission.get_read_permission_plan().decision, "allow_all")
+        self.assertTrue(permission.check_permission("update", "id"))
+        self.assertFalse(permission.check_permission("update", "secret"))
+
     def test_read_permission_plan_treats_allowed_user_decision_as_allow_all(
         self,
     ) -> None:
