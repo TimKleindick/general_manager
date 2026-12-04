@@ -27,7 +27,9 @@ instead of copying an attested prior-turn schema payload into every call. It
 preserves the original manager, view and source binding for rediscovery, but
 is never current schema or completion evidence. Current-turn schema and query
 evidence, prior user messages and actual answers remain available as before.
-Stored conversation rows are not changed.
+Stored conversation rows are not changed. Planned turns also omit the legacy
+all-in-one tool prompt. The stage contracts, configured application
+instructions, and legacy mutation continuation remain unchanged.
 
 The same-task `gm.schema-observation/1` representation may reference an exact
 current unlinked observation. Its requirement list is empty. A later valid tool

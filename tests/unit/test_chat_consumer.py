@@ -1285,10 +1285,7 @@ class ChatConsumerMessageTests(unittest.TestCase):
                 patch.object(
                     consumer, "send_json", new_callable=AsyncMock
                 ) as mock_send_json,
-                patch(
-                    "general_manager.chat.consumer.build_system_prompt",
-                    side_effect=original_error,
-                ),
+                patch.object(consumer, "_load_history", side_effect=original_error),
                 patch("general_manager.chat.consumer.emit_chat_error") as chat_error,
             ):
                 await consumer.receive_json({"type": "message", "text": "hello"})

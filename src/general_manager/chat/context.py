@@ -113,11 +113,12 @@ async def prepare_conversation_messages(
     provider: Any,
     *,
     allow_summarization: bool = True,
+    include_legacy_prompt: bool = True,
     scope: dict[str, Any] | None = None,
     summarize: Callable[[Any, list[Any]], Awaitable[str]] | None = None,
     turn_state: TurnState | None = None,
 ) -> list[Message]:
-    """Return system plus bounded durable history for a legacy provider turn."""
+    """Return bounded history, with legacy tool instructions only when needed."""
     settings = get_chat_settings()
     summarize_after = int(settings.get("summarize_after", 20))
     max_recent_messages = int(settings.get("max_recent_messages", 12))
@@ -145,10 +146,10 @@ async def prepare_conversation_messages(
                         summarized_through=older_messages[-1],
                     )
     context = await sync_to_async(build_conversation_context)(conversation)
-    return [
-        Message(role="system", content=build_system_prompt()),
-        *provider_messages_from_context(context),
-    ]
+    messages = provider_messages_from_context(context)
+    if include_legacy_prompt:
+        messages.insert(0, Message(role="system", content=build_system_prompt()))
+    return messages
 
 
 def _render_summary_source(messages: list[Any]) -> str:
