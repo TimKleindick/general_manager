@@ -138,10 +138,14 @@ async def _run_cases(
             result["request_body_bytes"] = transport.input_bytes - before_bytes
             result["model_requests"] = transport.attempts - before
             report["results"].append(result)
-            if result["failure_flags"]:
+            failures = set(result["failure_flags"])
+            if failures:
                 report["stopped"] = "case_did_not_complete_cleanly"
-                return
-    report["complete"] = True
+                # A variant hitting its own allowance is an A/B outcome. It
+                # must not suppress the other variant's independent attempt.
+                if not compare or failures != {"budget_exhausted"}:
+                    return
+    report["complete"] = "stopped" not in report
 
 
 def run_local(
@@ -151,6 +155,7 @@ def run_local(
     max_requests: int | None,
     output: Path | None,
     compare_catalog: bool = False,
+    confirm_live: bool = False,
 ) -> int:
     """Use only the account's plan and require explicit on-device launch."""
     if (
@@ -176,7 +181,7 @@ def run_local(
     if output is None or output.exists() or output.is_symlink():
         message = "live requires --output pointing to a fresh directory"
         raise ValidationError(message)
-    if not _confirm(
+    if not confirm_live and not _confirm(
         request["case_ids"], model, max_requests, compare_catalog=compare_catalog
     ):
         message = "confirm live execution in an interactive local terminal"
@@ -206,7 +211,7 @@ def run_local(
         runtime = bootstrap(
             manager_count=manager_count, snapshot=snapshot, variant=variant
         )
-        with saved_session() as session:
+        with saved_session(allow_login=not confirm_live) as session:
             token = session.access_token()
             select_model(json_request(API + "/models", token=token), model)
             wire = LiveTransport(token)

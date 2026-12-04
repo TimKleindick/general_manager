@@ -48,7 +48,7 @@ def test_declined_live_run_never_bootstraps_or_reads_saved_session(
     monkeypatch.setattr(live, "_confirm", lambda *_args, **_kw: False)
     monkeypatch.setattr(runtime, "bootstrap", lambda **_kw: pytest.fail("not approved"))
     monkeypatch.setattr(
-        persistent_auth, "saved_session", lambda: pytest.fail("not approved")
+        persistent_auth, "saved_session", lambda **_kw: pytest.fail("not approved")
     )
     with pytest.raises(ValueError, match="interactive"):
         live.run_local(
@@ -68,8 +68,8 @@ def test_explicit_run_uses_the_saved_plan_and_no_external_launcher(
     events = []
 
     @contextmanager
-    def saved_session():
-        events.append("session")
+    def saved_session(*, allow_login):
+        events.append(("session", allow_login))
         yield SimpleNamespace(access_token=lambda: "test-sentinel-token")
 
     monkeypatch.setattr(live, "_confirm", lambda *_args, **_kw: True)
@@ -109,7 +109,7 @@ def test_explicit_run_uses_the_saved_plan_and_no_external_launcher(
     assert json.loads(data)["model_requests"] == 0
     assert events == [
         {"manager_count": 5, "snapshot": "RANK", "variant": "base"},
-        "session",
+        ("session", True),
         http.API + "/models",
         "closed",
     ]
@@ -212,3 +212,37 @@ def test_paired_runs_have_fresh_conversations_equal_allowances_and_alternating_o
     assert report["complete"]
     assert [r["model_requests"] for r in report["results"]] == [2] * 4
     assert [r["request_body_bytes"] for r in report["results"]] == [32] * 4
+
+
+def test_noninteractive_consent_never_starts_a_browser_sign_in(tmp_path, monkeypatch):
+    from experiments.siwc_eval import persistent_auth
+
+    monkeypatch.setattr(
+        persistent_auth, "credential_path", lambda: tmp_path / "session.json"
+    )
+    monkeypatch.setattr(
+        persistent_auth,
+        "login",
+        lambda: pytest.fail("explicit start never opens login"),
+    )
+    with pytest.raises(EvalError, match="interactive_login_required"):
+        with persistent_auth.saved_session(allow_login=False):
+            pytest.fail("no saved session")
+
+
+def test_budget_stop_does_not_skip_the_other_catalog_variant(monkeypatch):
+    from experiments.gm_eval import harness
+
+    attempted = []
+
+    async def perform(runtime, case, profile, factory, **kwargs):
+        attempted.append(transport.compact)
+        return {"failure_flags": [] if transport.compact else ["budget_exhausted"]}
+
+    monkeypatch.setattr(harness, "run_case", perform)
+    transport = live.BudgetedTransport(None, "model", 12)
+    report = {"comparison": "catalog", "results": [], "complete": False}
+    asyncio.run(live._run_cases(None, _request("E002"), transport, report))
+    assert attempted == [False, True]
+    assert len(report["results"]) == 2
+    assert not report["complete"]

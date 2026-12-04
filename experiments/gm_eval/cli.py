@@ -201,6 +201,11 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run only: save the request without starting a provider or reading credentials.",
     )
+    command.add_argument(
+        "--confirm-live",
+        action="store_true",
+        help="Run only: explicitly start the specified model and budget with an existing ChatGPT sign-in.",
+    )
     command.add_argument("--model", help="Run only: explicit ChatGPT plan model.")
     command.add_argument(
         "--compare-catalog",
@@ -344,6 +349,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 options.model is not None
                 or options.max_requests is not None
                 or options.compare_catalog
+                or options.confirm_live
             ):
                 message = "prepare-only cannot request a live model or budget"
                 raise ValidationError(message)
@@ -366,6 +372,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_requests=options.max_requests,
             output=options.output,
             compare_catalog=options.compare_catalog,
+            confirm_live=options.confirm_live,
         )
     if (
         options.first_message is not None
@@ -373,6 +380,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         or options.model is not None
         or options.max_requests is not None
         or options.compare_catalog
+        or options.confirm_live
     ):
         message = "first-message and live options require the run command"
         raise ValidationError(message)

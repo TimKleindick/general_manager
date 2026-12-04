@@ -114,8 +114,9 @@ catalog encoding changes. Compare the final answers with the expected fixture
 results before comparing provider-reported input usage. A budget stop,
 interrupted response, or unsupported answer is not a successful comparison.
 
-The live command requires confirmation in an interactive terminal and a fresh
-report directory. It uses Sign in with ChatGPT only, with no Azure or API-key
+The live command requires a fresh report directory. Confirm at the prompt or use
+`--confirm-live` to explicitly start with an already connected ChatGPT account.
+The latter never opens a sign-in flow. It uses Sign in with ChatGPT only, with no Azure or API-key
 fallback and no automatic transport retries. All roles share the explicitly
 chosen 1-16 request limit and the 512 KiB total request-body limit; individual
 request bodies cannot exceed 128 KiB. These are local input and request-count
@@ -148,8 +149,7 @@ network access and never reuses a real inference response.
 A candidate uses production role construction, `prepare_planned_turn`,
 `iter_planned_read_events`, native tools and durable conversation storage.
 The adapter is read-only. Explicit scripted providers test infrastructure;
-provider-backed runs need the selected real provider/transport and source-bound
-admission. No helper silently injects a missing query, widens schema exposure,
+provider-backed runs need the selected real provider and bounded transport. No helper silently injects a missing query, widens schema exposure,
 repairs tool arguments or fabricates an answer.
 
 Retain complete original conversations, request/response bodies, call IDs,

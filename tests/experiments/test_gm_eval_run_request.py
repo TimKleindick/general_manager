@@ -117,6 +117,7 @@ def test_run_cli_passes_exact_explicit_selection(monkeypatch, tmp_path):
         "max_requests": 8,
         "output": output,
         "compare_catalog": False,
+        "confirm_live": False,
     }
 
 
