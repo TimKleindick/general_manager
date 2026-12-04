@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.97.0 (2026-12-04)
+
+### Features
+
+- Add explicit denyAll permission rule
+  ([`bdca26c`](https://github.com/TimKleindick/general_manager/commit/bdca26cbc1f4a308a4fb3348b30ee0d262dc9af0))
+
+
 ## v0.96.0 (2026-12-04)
 
 ### Features
