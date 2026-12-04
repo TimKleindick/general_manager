@@ -1,9 +1,7 @@
 """A selected run preserves complete dialogues and makes overrides explicit."""
 
 from copy import deepcopy
-from hashlib import sha256
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -79,48 +77,57 @@ def test_explicit_equal_text_is_still_recorded_as_an_override():
     assert request["benchmark_comparable"] is False
 
 
-def test_run_cli_passes_one_bound_request_to_live_owner(monkeypatch, tmp_path):
+def test_run_cli_passes_exact_explicit_selection(monkeypatch, tmp_path):
     from experiments.gm_eval import cli, live
 
     calls = []
     monkeypatch.setattr(
         live,
-        "run_reviewed",
+        "run_local",
         lambda request, **kwargs: calls.append((request, kwargs)) or 7,
     )
+    output = tmp_path / "out"
     assert (
         cli.main(
             [
                 "run",
                 "--case",
-                "E107",
+                "E002",
                 "--case",
-                "E103",
+                "E001",
                 "--first-message",
                 "Question",
-                "--start-record",
-                str(tmp_path / "bound.json"),
-                "--start-record-sha256",
-                "a" * 64,
+                "--model",
+                "plan-model",
+                "--max-requests",
+                "8",
+                "--output",
+                str(output),
             ]
         )
         == 7
     )
     assert len(calls) == 1
-    assert calls[0][0]["case_ids"] == ["E103", "E107"]
-    assert calls[0][0]["whole_turns"] == 3
-    assert calls[0][0]["first_message"] == "Question"
+    request, config = calls[0]
+    assert request["case_ids"] == ["E001", "E002"]
+    assert request["whole_turns"] == 2
+    assert request["first_message"] == "Question"
+    assert config == {
+        "model": "plan-model",
+        "max_requests": 8,
+        "output": output,
+        "compare_catalog": False,
+    }
 
 
-def test_run_cli_without_case_ids_requests_all_cases(monkeypatch):
+def test_live_requires_explicit_case_ids(monkeypatch):
     from experiments.gm_eval import cli, live
 
-    requests = []
     monkeypatch.setattr(
-        live, "run_reviewed", lambda request, **_kwargs: requests.append(request) or 0
+        live, "run_local", lambda *_args, **_kw: pytest.fail("must not start")
     )
-    assert cli.main(["run"]) == 0
-    assert len(requests[0]["case_ids"]) == 121
+    with pytest.raises(ValueError, match="explicit --case"):
+        cli.main(["run"])
 
 
 def test_prepare_run_saves_exact_request_without_auth_or_launch(tmp_path, monkeypatch):
@@ -129,7 +136,7 @@ def test_prepare_run_saves_exact_request_without_auth_or_launch(tmp_path, monkey
 
     monkeypatch.setattr(
         live,
-        "run_reviewed",
+        "run_local",
         lambda *_args, **_kwargs: pytest.fail("prepare must not launch"),
     )
     assert (
@@ -203,106 +210,6 @@ finally:
         )
 
 
-def _bound_start(tmp_path, request):
-    def freeze(name, value):
-        path = tmp_path / name
-        path.write_text(json.dumps(value))
-        path.chmod(0o444)
-        return {"path": str(path), "sha256": sha256(path.read_bytes()).hexdigest()}
-
-    item = freeze("request.json", request)
-    launcher = tmp_path / "root_r26_launcher.py"
-    launcher.write_text("# A fixture; execution is intercepted at subprocess.run.\n")
-    launcher.chmod(0o444)
-    manifest = freeze(
-        "control-manifest.json",
-        {launcher.name: sha256(launcher.read_bytes()).hexdigest()},
-    )
-    return freeze(
-        "start.json",
-        {
-            "run_request": item,
-            "control_root": str(tmp_path),
-            "control_manifest_sha256": manifest["sha256"],
-        },
-    )
-
-
-def test_live_entry_calls_existing_supervisor_exactly_once_and_returns_its_stop(
-    monkeypatch, tmp_path
-):
-    from pathlib import Path
-    from experiments.gm_eval import live
-    from experiments.gm_eval.selection import build_run_request
-
-    request = build_run_request(load_catalog(), ["E107"])
-    record = _bound_start(tmp_path, request)
-    monkeypatch.setenv(
-        "R26_EXPECTED_CONTROL_MANIFEST_SHA256",
-        json.loads((tmp_path / "start.json").read_text())["control_manifest_sha256"],
-    )
-    calls = []
-    monkeypatch.setattr(
-        live.subprocess,
-        "run",
-        lambda argv, **kwargs: calls.append((argv, kwargs))
-        or SimpleNamespace(returncode=3),
-    )
-    assert (
-        live.run_reviewed(
-            request,
-            start_record=Path(record["path"]),
-            start_record_sha256=record["sha256"],
-        )
-        == 3
-    )
-    assert len(calls) == 1
-    assert calls[0][0][2] == str(tmp_path / "root_r26_launcher.py")
-    assert calls[0][1] == {"check": False}
-
-
-@pytest.mark.parametrize(
-    "changed", ["selection", "override", "record_hash", "launcher_hash"]
-)
-def test_mismatched_live_request_never_reaches_supervisor(
-    monkeypatch, tmp_path, changed
-):
-    from pathlib import Path
-    from experiments.gm_eval import live
-    from experiments.gm_eval.selection import build_run_request
-
-    request = build_run_request(load_catalog(), ["E107"])
-    record = _bound_start(tmp_path, request)
-    monkeypatch.setenv(
-        "R26_EXPECTED_CONTROL_MANIFEST_SHA256",
-        json.loads((tmp_path / "start.json").read_text())["control_manifest_sha256"],
-    )
-    if changed == "selection":
-        request = build_run_request(load_catalog())
-    elif changed == "override":
-        request = build_run_request(
-            load_catalog(), ["E107"], first_message="New question"
-        )
-    elif changed == "record_hash":
-        record["sha256"] = "0" * 64
-    else:
-        launcher = tmp_path / "root_r26_launcher.py"
-        launcher.chmod(0o644)
-        launcher.write_text("changed\n")
-        launcher.chmod(0o444)
-    monkeypatch.setattr(
-        live.subprocess,
-        "run",
-        lambda *_args, **_kwargs: pytest.fail("mismatch must reject before launch"),
-    )
-    with pytest.raises(ValueError):
-        live.run_reviewed(
-            request,
-            start_record=Path(record["path"]),
-            start_record_sha256=record["sha256"],
-        )
-
-
 @pytest.mark.parametrize(
     "option",
     [["--seed", "18"], ["--seed=17"], ["--profile", "weak-fallback"], ["--scale", "5"]],
@@ -329,65 +236,3 @@ def test_cli_rejects_abbreviated_options(option):
     with pytest.raises(SystemExit) as error:
         main(["run", option, "18"])
     assert error.value.code == 2
-
-
-def test_private_derived_workspace_rejects_before_read(tmp_path, monkeypatch):
-    from pathlib import Path
-    from experiments.gm_eval import live
-
-    monkeypatch.setattr(
-        Path, "read_bytes", lambda _path: pytest.fail("private root must not be read")
-    )
-    with pytest.raises(ValueError, match="private paths"):
-        live.run_reviewed(
-            {},
-            start_record=tmp_path
-            / ".config"
-            / "credential-store"
-            / "run"
-            / "start.json",
-            start_record_sha256="a" * 64,
-        )
-
-
-@pytest.mark.parametrize("mutation", ["no_pin", "wrong_pin", "private", "symlink"])
-def test_live_indirect_artifacts_require_public_paths_and_independent_pin(
-    tmp_path, monkeypatch, mutation
-):
-    from pathlib import Path
-    from experiments.gm_eval import live
-    from experiments.gm_eval.selection import build_run_request
-
-    request = build_run_request(load_catalog(), ["E107"])
-    item = _bound_start(tmp_path, request)
-    record_path = Path(item["path"])
-    record = json.loads(record_path.read_text())
-    monkeypatch.setenv(
-        "R26_EXPECTED_CONTROL_MANIFEST_SHA256", record["control_manifest_sha256"]
-    )
-    if mutation == "no_pin":
-        monkeypatch.delenv("R26_EXPECTED_CONTROL_MANIFEST_SHA256")
-    elif mutation == "wrong_pin":
-        monkeypatch.setenv("R26_EXPECTED_CONTROL_MANIFEST_SHA256", "0" * 64)
-    else:
-        if mutation == "private":
-            record["run_request"]["path"] = str(
-                tmp_path / "credentials" / "request.json"
-            )
-        else:
-            alias = tmp_path / "alias"
-            alias.symlink_to(tmp_path, target_is_directory=True)
-            record["run_request"]["path"] = str(alias / "request.json")
-        record_path.chmod(0o644)
-        record_path.write_text(json.dumps(record))
-        record_path.chmod(0o444)
-        item["sha256"] = sha256(record_path.read_bytes()).hexdigest()
-    monkeypatch.setattr(
-        live.subprocess,
-        "run",
-        lambda *_args, **_kwargs: pytest.fail("must reject before launch"),
-    )
-    with pytest.raises(ValueError):
-        live.run_reviewed(
-            request, start_record=record_path, start_record_sha256=item["sha256"]
-        )

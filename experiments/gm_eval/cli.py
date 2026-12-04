@@ -1,4 +1,4 @@
-"""GM evaluation: offline checks and exact requests to a reviewed live supervisor."""
+"""GM evaluation: offline checks and explicitly bounded local live runs."""
 
 from __future__ import annotations
 
@@ -201,13 +201,14 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run only: save the request without starting a provider or reading credentials.",
     )
+    command.add_argument("--model", help="Run only: explicit ChatGPT plan model.")
     command.add_argument(
-        "--start-record",
-        type=Path,
-        help="Run only: independently reviewed bound start record.",
+        "--compare-catalog",
+        action="store_true",
+        help="Run only: compare both planner catalogs within the same request budget.",
     )
     command.add_argument(
-        "--start-record-sha256", help="Run only: SHA-256 of that start record."
+        "--max-requests", type=int, help="Run only: total model request budget (1-16)."
     )
     command.add_argument("--seed", type=int, default=17)
     command.add_argument(
@@ -333,17 +334,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             for option in args
             for name in ("--scale", "--seed", "--profile")
         ):
-            message = "--scale, --seed and --profile are offline-only; live settings belong to the reviewed start"
+            message = "--scale, --seed and --profile are offline-only; select live cases and a model explicitly"
             raise ValidationError(message)
         request = build_run_request(
             catalog, options.case, first_message=options.first_message
         )
         if options.prepare_only:
             if (
-                options.start_record is not None
-                or options.start_record_sha256 is not None
+                options.model is not None
+                or options.max_requests is not None
+                or options.compare_catalog
             ):
-                message = "prepare-only cannot consume a start record"
+                message = "prepare-only cannot request a live model or budget"
                 raise ValidationError(message)
             output = options.output or Path(tempfile.mkdtemp(prefix="gm-eval-request-"))
             output.mkdir(parents=True, exist_ok=True)
@@ -353,23 +355,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                 stream.write("\n")
             print(json.dumps({"request": str(target), "model_requests": 0}))
             return 0
-        if options.output is not None:
-            message = "live output is fixed by the reviewed start record"
+        if not options.case:
+            message = "live requires explicit --case selection"
             raise ValidationError(message)
-        from .live import run_reviewed
+        from .live import run_local
 
-        return run_reviewed(
+        return run_local(
             request,
-            start_record=options.start_record,
-            start_record_sha256=options.start_record_sha256,
+            model=options.model,
+            max_requests=options.max_requests,
+            output=options.output,
+            compare_catalog=options.compare_catalog,
         )
     if (
         options.first_message is not None
         or options.prepare_only
-        or options.start_record is not None
-        or options.start_record_sha256 is not None
+        or options.model is not None
+        or options.max_requests is not None
+        or options.compare_catalog
     ):
-        message = "first-message and start options require the run command"
+        message = "first-message and live options require the run command"
         raise ValidationError(message)
     selected = select_cases(catalog, options.case, options.scale)
     output = options.output or Path(tempfile.mkdtemp(prefix="gm-eval-report-"))

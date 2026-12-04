@@ -90,36 +90,40 @@ low/high scenario object only in the forecast scenario year slot. See
 
 ## Running and judging a candidate
 
-Use the same `run` command for any case selection. Repeat `--case`; the runner
-retains catalog order and executes every original turn of each selected case.
-Unknown IDs and duplicate IDs are errors before setup or authentication. Without
-`--case`, `run` selects **all 121 cases and 149 turns**. The separate offline
-`parity` command retains its small default infrastructure sample.
+The local `run` command accepts an explicit case selection. Repeat `--case`;
+the runner preserves catalog order and all original turns. For isolation, a
+live invocation uses one synthetic fixture configuration. Run other fixture
+configurations in separate invocations. Without `--case`, only
+`--prepare-only` can select all 121 cases and 149 turns.
 
 ```bash
-# Prepare intent locally; this does not authenticate or call a model.
-python -m experiments.gm_eval run --prepare-only --case E103 --case E107 \
+# Save the selected request without reading credentials or calling a model.
+python -m experiments.gm_eval run --prepare-only --case E001 --case E002 \
   --output /tmp/gm-eval-selection
 
-# Start the same selection with its reviewed infrastructure/start record.
-python -m experiments.gm_eval run --case E103 --case E107 \
-  --start-record "$GM_EVAL_START_RECORD" \
-  --start-record-sha256 "$GM_EVAL_START_SHA256"
-
-# No case arguments means the entire catalog, with a matching full-run record.
-python -m experiments.gm_eval run \
-  --start-record "$GM_EVAL_START_RECORD" \
-  --start-record-sha256 "$GM_EVAL_START_SHA256"
+# Use an actual eligible model from your ChatGPT plan; this prompts locally.
+python -m experiments.gm_eval run --case E001 --case E002 \
+  --model "$CHATGPT_MODEL" --max-requests 8 --output /tmp/gm-eval-local
 ```
 
-The reviewed infrastructure supplies `R26_EXPECTED_CONTROL_MANIFEST_SHA256` and
-the matching fresh start record. The command delegates to the existing serial
-supervisor; it never creates its own authentication, retry or admission path.
-Selection, models, budgets, source, output location and review receipts remain
-bound before execution. A record for a subset cannot authorize an invocation
-without `--case`. A saved request is intent, not permission to start.
-`--seed`, `--profile` and `--scale` belong to offline commands and are rejected
-for `run`; live settings come from the reviewed record.
+For the catalog A/B use `--compare-catalog` and set `--max-requests 16`
+for the two single-turn examples above. It runs both variants in fresh
+conversations on the same fixture and model, alternating order by case and
+allocating up to four model calls per variant per case. Only the planner's
+catalog encoding changes. Compare the final answers with the expected fixture
+results before comparing provider-reported input usage. A budget stop,
+interrupted response, or unsupported answer is not a successful comparison.
+
+The live command requires confirmation in an interactive terminal and a fresh
+report directory. It uses Sign in with ChatGPT only, with no Azure or API-key
+fallback and no automatic transport retries. All roles share the explicitly
+chosen 1-16 request limit and the 512 KiB total request-body limit; individual
+request bodies cannot exceed 128 KiB. These are local input and request-count
+limits, not a billing estimate or a hard provider output-token limit.
+A failed attempt counts against the budget. The runner does not launch a
+separate judge: the trace is available for scoring but a completed run alone
+does not establish answer quality. `--seed`, `--profile`, and `--scale` are
+offline-only. The offline `parity` command retains its own default sample.
 
 Optionally add `--first-message "Your explicit question"` to preparation and
 execution. It replaces only the first user message of **each** selected case;
