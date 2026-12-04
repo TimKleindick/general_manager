@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.96.0 (2026-12-04)
+
+### Features
+
+- Support opt-in atomic custom GraphQL mutations
+  ([`6ce3276`](https://github.com/TimKleindick/general_manager/commit/6ce327636518c76eedb26c4329c45ba27125b017))
+
+
 ## v0.95.0 (2026-12-03)
 
 ### Bug Fixes
