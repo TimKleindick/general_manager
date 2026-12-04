@@ -93,6 +93,13 @@ The command exits with status 0 when every selected case passes and status 1
 when any case fails or is unscored. An empty selection is rejected; it is not a pass. Provider imports, provider construction, Django setup, and
 dataset-loading errors propagate and produce a nonzero process exit.
 
+To check that a missing creation-time field produces a clear answer instead
+of a discovery loop, select `--dataset edge_cases --fixture toy --tag
+unavailable_schema`. The case requires schema evidence, permits at most two
+tool calls and rejects business-data queries and guesses from the fixture's
+project names. This is a provider-backed case; the offline tests verify that
+the fixture and the scoring rules distinguish success from those failures.
+
 ## 4. Interpret the report
 
 Treat hard product-contract failures as regressions. Strategy diagnostics can
