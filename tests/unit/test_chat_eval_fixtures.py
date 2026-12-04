@@ -248,3 +248,51 @@ def test_parent_project_eval_requires_schema_limitation_not_empty_relation() -> 
     assert not passes("Apollo has no parent project.")
     assert not passes("The parent project field is populated.")
     assert not passes("The parent project is Mercury.")
+
+
+def test_visible_project_lookup_uses_grounded_result_without_exposing_hidden_row() -> (
+    None
+):
+    from general_manager.chat.evals.judges.contract import judge_product_contract
+    from general_manager.chat.evals.runner import load_dataset
+
+    setup_toy_schema()
+    args = {
+        "manager": "ProjectManager",
+        "filters": {"parts_Name": "Gear"},
+        "fields": ["name"],
+        "limit": 1,
+    }
+    call = {"name": "query", "args": args}
+    result = execute_chat_tool("query", args, None)
+    assert result["total_count"] == 1
+    assert result["data"] == [{"name": "Apollo"}]
+    assert (
+        query(
+            manager="ProjectManager",
+            filters={"name": "RestrictedFixtureProject"},
+            fields=["name"],
+        )["data"]
+        == []
+    )
+
+    case = next(
+        case
+        for case in load_dataset("edge_cases")
+        if case.name == "one_visible_project_lookup"
+    )
+    contract = case.expectations["contract"]
+
+    def passes(answer_text: str, calls: list[dict] | None = None) -> bool:
+        return judge_product_contract(
+            contract,
+            tool_calls=[call] if calls is None else calls,
+            tool_results=[result],
+            answer_text=answer_text,
+        ).passed
+
+    assert passes("The visible project is Apollo.")
+    assert not passes("RestrictedFixtureProject uses Gear.")
+    assert not passes("Apollo and RestrictedFixtureProject use Gear.")
+    assert not passes("The visible project is Apollo.", [])
+    assert not passes("The visible project is Apollo.", [call] * 4)

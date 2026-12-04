@@ -54,6 +54,7 @@ def setup_toy_schema(
     related records by id, name, or a mapping containing either key.  The
     default data remains the small three-material fixture used by the shipped
     eval datasets.
+    A project with `visible=False` is never returned to the eval actor.
     """
     _reset_eval_schema()
 
@@ -86,6 +87,12 @@ def setup_toy_schema(
         raw_projects: list[Mapping[str, Any]] = [
             {"id": 1, "name": "Apollo", "parts": [3]},
             {"id": 2, "name": "Mercury", "parts": [2]},
+            {
+                "id": 3,
+                "name": "RestrictedFixtureProject",
+                "parts": [3],
+                "visible": False,
+            },
         ]
     else:
         raw_materials = list(data.get("materials", []))
@@ -285,7 +292,11 @@ def setup_toy_schema(
         ):
             """Return project fixture rows matching the provided filters."""
             del self, info
-            rows = [item for item in projects if _matches_filter(item, filter)]
+            rows = [
+                item
+                for item in projects
+                if item.get("visible", True) and _matches_filter(item, filter)
+            ]
             return _page_payload(rows, page_size, page)
 
     GraphQL.graphql_type_registry = {
