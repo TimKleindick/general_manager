@@ -209,6 +209,33 @@ Using `@graph_ql_mutation` without a permission class makes the custom mutation
 public at the decorator layer. The manager methods called by the resolver can
 still enforce their own create, update, or delete permissions.
 
+## Group related writes in one transaction
+
+Use `atomic=True` when every write in a custom mutation must succeed or none
+should. A single manager write already owns its transaction and usually does
+not need this option.
+
+```python
+@graph_ql_mutation(permission=PublishProjectPermission, atomic=True)
+def publish_projects(info, primary: Project, related: Project) -> Project:
+    creator_id = info.context.user.id
+    primary.update(status="published", creator_id=creator_id)
+    return related.update(status="published", creator_id=creator_id)
+```
+
+The transaction starts after input normalization and the mutation permission
+check. If the second update raises, the first is rolled back before GraphQL
+formats the error. This scope covers one mutation field, not the entire GraphQL
+operation or later payload selections. Direct Python calls still invoke the
+original function and are not wrapped.
+
+Writes must use the same database. The default is Django's `default` alias;
+specify `using="other"` if all writes use another fixed alias. Keep upload
+preflight and external I/O outside the transaction. Mutations with an
+`UploadToken` argument cannot use `atomic=True` because SQLite upload preflight
+must run before the resolver transaction. Schedule notifications that should
+only run after commit via `transaction.on_commit` on the same alias.
+
 ## Error handling
 
 Decorator-generated mutations convert exceptions through GeneralManager's safe

@@ -2,6 +2,7 @@
 
 import inspect
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import MISSING, dataclass, fields
 from decimal import Decimal
 from functools import partial
@@ -18,11 +19,13 @@ from typing import (
     TypeAliasType,
     Protocol,
     cast,
+    overload,
 )
 from uuid import UUID
 
 import graphene
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from graphql import GraphQLError, GraphQLResolveInfo
 
 from general_manager.api.graphql import GraphQL
@@ -43,7 +46,7 @@ from general_manager.uploads.graphql_types import UploadToken
 from general_manager.utils.format_string import snake_to_camel
 from general_manager.utils.type_checks import safe_issubclass
 from general_manager.permission.mutation_permission import MutationPermission
-from types import UnionType
+from types import CodeType, UnionType
 
 
 FuncT = TypeVar("FuncT", bound=Callable[..., object])
@@ -59,6 +62,21 @@ class ManagerMutationInputField(Protocol):
 
     type: type[object]
     required: bool
+
+
+class _MutationFunction(Protocol):
+    """Distinguish a resolver function from a callable permission class."""
+
+    __call__: Callable[..., object]
+
+    @property
+    def __code__(self) -> CodeType: ...
+
+
+class _MutationDecorator(Protocol):
+    """Register a resolver without changing its callable type."""
+
+    def __call__(self, fn: FuncT, /) -> FuncT: ...
 
 
 class MissingParameterTypeHintError(TypeError):
@@ -318,6 +336,13 @@ def _mutation_input_type(annotation: object) -> object:
     return GraphQL._map_field_to_graphene_base_type(cast(type, concrete))
 
 
+def _contains_upload_token(annotation: object) -> bool:
+    """Detect the upload scalar, including in an optional or list argument."""
+    return annotation is UploadToken or any(
+        _contains_upload_token(member) for member in get_args(annotation)
+    )
+
+
 def _build_mutation_argument_field(
     annotation: object,
     **kwargs: object,
@@ -547,10 +572,33 @@ def _get_or_create_value_input_type(
     return generated
 
 
+@overload
 def graph_ql_mutation(
-    _func: FuncT | type[MutationPermission] | None = None,
+    _func: type[MutationPermission] | None = None,
     permission: type[MutationPermission] | None = None,
-) -> FuncT | Callable[[FuncT], FuncT]:
+    *,
+    atomic: bool = False,
+    using: str | None = None,
+) -> _MutationDecorator: ...
+
+
+@overload
+def graph_ql_mutation[F: _MutationFunction](
+    _func: F,
+    permission: type[MutationPermission] | None = None,
+    *,
+    atomic: bool = False,
+    using: str | None = None,
+) -> F: ...
+
+
+def graph_ql_mutation(
+    _func: _MutationFunction | type[MutationPermission] | None = None,
+    permission: type[MutationPermission] | None = None,
+    *,
+    atomic: bool = False,
+    using: str | None = None,
+) -> _MutationFunction | _MutationDecorator:
     """
     Register a synchronous function as a Graphene GraphQL mutation.
 
@@ -604,11 +652,22 @@ def graph_ql_mutation(
     client behavior, while unexpected ordinary exceptions are sanitized and
     assigned correlation IDs by ``GraphQL._handle_graph_ql_error``.
 
+    With ``atomic=True``, the authorized resolver and initial payload assembly
+    share a single Django transaction. Errors leave the transaction before
+    GraphQL translates them. Argument and permission checks, subsequent payload
+    field resolution, and direct Python calls are outside this transaction.
+    Use this option for related database writes, not upload or other external
+    I/O. ``UploadToken`` arguments are not supported with ``atomic=True``.
+
     Parameters:
         _func: Decorated function for bare usage, or a positional
             ``MutationPermission`` subclass.
         permission: Optional permission class used to enforce access control on
             the normalized mutation arguments.
+        atomic: Open a Django transaction for this custom GraphQL mutation
+            after its permission check. Defaults to ``False``.
+        using: Database alias for ``atomic=True``. Defaults to Django's default
+            database. Only writes on the selected alias participate.
 
     Returns:
         The original function for bare usage, or a decorator that registers the
@@ -623,7 +682,13 @@ def graph_ql_mutation(
             type or supported type alias.
         DuplicateMutationOutputNameError: Two return values would expose the
             same output field name.
+        TypeError: An atomic mutation declares an ``UploadToken`` argument.
+        ValueError: A database alias is supplied without opting into ``atomic``.
     """
+    if using is not None and not atomic:
+        message = "The 'using' option requires graph_ql_mutation(atomic=True)."
+        raise ValueError(message)
+
     if (
         _func is not None
         and inspect.isclass(_func)
@@ -658,6 +723,13 @@ def graph_ql_mutation(
             ann = hints.get(name)
             if ann is None:
                 raise MissingParameterTypeHintError(name, fn.__name__)
+            if atomic and _contains_upload_token(ann):
+                message = (
+                    f"Mutation {fn.__name__} cannot combine atomic=True with "
+                    f"UploadToken argument '{name}'; upload preflight must run "
+                    "outside the resolver transaction."
+                )
+                raise TypeError(message)
             default = param.default
             has_default = default is not inspect._empty
             nullable, _ = _unwrap_optional_annotation(ann)
@@ -743,35 +815,38 @@ def graph_ql_mutation(
                 )
                 if permission:
                     permission.check(normalized_kwargs, info.context.user)
-                result = _call_mutation_resolver(
-                    fn,
-                    sig,
-                    info,
-                    normalized_kwargs,
-                )
-                data: MutationData = {}
-                if is_tuple_return:
-                    result_values = result if isinstance(result, tuple) else (result,)
-                    expected_count = len(out_types)
-                    received_count = len(result_values)
-                    if received_count != expected_count:
-                        raise MutationTupleReturnLengthMismatchError(  # noqa: TRY301
-                            fn.__name__,
-                            expected_count,
-                            received_count,
+                with transaction.atomic(using=using) if atomic else nullcontext():
+                    result = _call_mutation_resolver(
+                        fn,
+                        sig,
+                        info,
+                        normalized_kwargs,
+                    )
+                    data: MutationData = {}
+                    if is_tuple_return:
+                        result_values = (
+                            result if isinstance(result, tuple) else (result,)
                         )
-                    # unpack according to outputs ordering after success
-                    for field, val in zip(
-                        (field for field in outputs if field != "success"),
-                        result_values,
-                        strict=True,
-                    ):
-                        data[field] = val
-                else:
-                    only = next(k for k in outputs if k != "success")
-                    data[only] = result
-                data["success"] = True
-                return mutation_class(**data)
+                        expected_count = len(out_types)
+                        received_count = len(result_values)
+                        if received_count != expected_count:
+                            raise MutationTupleReturnLengthMismatchError(  # noqa: TRY301
+                                fn.__name__,
+                                expected_count,
+                                received_count,
+                            )
+                        # unpack according to outputs ordering after success
+                        for field, val in zip(
+                            (field for field in outputs if field != "success"),
+                            result_values,
+                            strict=True,
+                        ):
+                            data[field] = val
+                    else:
+                        only = next(k for k in outputs if k != "success")
+                        data[only] = result
+                    data["success"] = True
+                    return mutation_class(**data)
             except GraphQLError:
                 raise
             except Exception as error:
