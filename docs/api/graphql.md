@@ -997,6 +997,12 @@ mutation boundary; internal mismatch details are not exposed. Resolver execution
 normalizes arguments before permission checks and before calling the original
 function.
 
+`atomic=True` opts the authorized custom resolver into one Django transaction.
+It defaults to `False`. `using=...` selects a fixed database alias for the
+transaction and requires `atomic=True`. See
+[grouping related writes](../concepts/graphql/custom_mutations.md#group-related-writes-in-one-transaction)
+for the transaction boundary, direct calls, and upload restrictions.
+
 At that boundary, explicit `GraphQLError` instances are preserved;
 `ValidationError` and `PublicGraphQLError` retain their intended public
 behavior; `PermissionError` receives the fixed safe denial; and every other
