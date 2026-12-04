@@ -38,6 +38,8 @@ FIELD_SELECTION_SCHEMA["oneOf"].append(
 READ_TOOL_GUIDANCE = (
     "Read contract 2, schema inspection 3: get_manager_schema defaults to overview: exact root signatures, "
     "output field signatures, relation manager references and a direct type_manifest. "
+    "If output_fields and the chosen root's scalar_filter_types already cover the query, read now. "
+    "Do not reload those field or filter definitions. "
     "Load needed input/enum/object definitions with view=detail, types=[exact observed names], "
     "snapshot=the same manager overview digest. Details contain exact one-hop definitions "
     "and a type_manifest for their next references; load those names as needed at the same snapshot. Related manager references require that "
@@ -72,8 +74,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "must be discovered."
     ),
     "get_manager_schema": (
-        "Inspect one exposed manager before query. Defaults to compact overview. Load exact observed "
-        "type names with view=detail plus its snapshot; full is explicit. Selectors fail atomically."
+        "Inspect one exposed manager before query. The overview includes direct scalar filter "
+        "types per root. Load only missing observed types with view=detail and its snapshot."
     ),
     "find_path": (
         "Find a relationship traversal path between exposed managers for "

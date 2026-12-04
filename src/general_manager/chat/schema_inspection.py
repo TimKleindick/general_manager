@@ -70,6 +70,28 @@ def _relation_types(full: Mapping[str, Any]) -> dict[str, list[str]]:
     return {name: selected[name] for name in sorted(selected)}
 
 
+def _scalar_filter_types(full: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """Expose direct built-in scalar types, without expanding nested selectors."""
+    definitions = full["types"]
+    result = {}
+    supported = {"Boolean", "Float", "ID", "Int", "String", "Date", "DateTime"}
+    for root, signature in full["root_fields"].items():
+        argument = signature.get("arguments", {}).get("filter", {})
+        definition = definitions.get(argument.get("type", "").removesuffix("!"), {})
+        if definition.get("kind") != "input":
+            continue
+        direct = {
+            field: value["type"]
+            for field, value in definition["fields"].items()
+            if value["type"].removesuffix("!") in supported
+            and definitions.get(value["type"].removesuffix("!"), {}).get("kind")
+            == "scalar"
+        }
+        if direct:
+            result[root] = dict(sorted(direct.items()))
+    return dict(sorted(result.items()))
+
+
 def inspect_manager_schema(
     manager: str,
     *,
@@ -131,6 +153,7 @@ def inspect_manager_schema(
         }
     output_fields = full["types"][full["type"]]["fields"]
     relation_types = _relation_types(full)
+    scalar_filter_types = _scalar_filter_types(full)
     names = {full["type"]}
     names.update(_field_references(full["root_fields"]))
     names.update(_field_references(output_fields))
@@ -147,6 +170,7 @@ def inspect_manager_schema(
         "output_fields": output_fields,
         "type_manifest": _manifest(full, names),
         **({"relation_types": relation_types} if relation_types else {}),
+        **({"scalar_filter_types": scalar_filter_types} if scalar_filter_types else {}),
     }
 
 
