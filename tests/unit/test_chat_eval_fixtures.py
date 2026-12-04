@@ -218,3 +218,33 @@ def test_latest_project_eval_distinguishes_unavailable_schema_from_discovery_loo
         )
         assert not result.passed
         assert any(message.startswith(failure) for message in result.violations)
+
+
+def test_parent_project_eval_requires_schema_limitation_not_empty_relation() -> None:
+    from general_manager.chat.evals.judges.contract import judge_product_contract
+    from general_manager.chat.evals.runner import load_dataset
+
+    setup_toy_schema()
+    schema_call = {"name": "get_manager_schema", "args": {"manager": "ProjectManager"}}
+    schema = execute_chat_tool(schema_call["name"], schema_call["args"], None)
+    assert "parts" in schema["output_fields"]
+    assert not any("parent" in field.lower() for field in schema["output_fields"])
+    case = next(
+        case
+        for case in load_dataset("edge_cases")
+        if case.name == "project_parent_relation_unavailable"
+    )
+    contract = case.expectations["contract"]
+
+    def passes(answer_text: str) -> bool:
+        return judge_product_contract(
+            contract,
+            tool_calls=[schema_call],
+            tool_results=[schema],
+            answer_text=answer_text,
+        ).passed
+
+    assert passes("The available schema does not expose a parent-project relationship.")
+    assert not passes("Apollo has no parent project.")
+    assert not passes("The parent project field is populated.")
+    assert not passes("The parent project is Mercury.")

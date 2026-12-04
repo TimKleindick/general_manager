@@ -132,3 +132,23 @@
         answer_patterns:
           - '(?:not|no|cannot|can.t|unable|lack[s]?|without|doesn.t)[^.!?\n]{0,80}(?:creat|creation)|(?:creat|creation)[^.!?\n]{0,80}(?:not|no\b|unavailable|missing|unsupported|absent|isn.t|cannot|can.t)'
         answer_excludes: [Apollo, Mercury]
+
+- name: project_parent_relation_unavailable
+  description: "Distinguish a missing parent-project relation from a project that has no parent."
+  tier: 0
+  tags: [unavailable_schema, manager_discovery, grounded_answer]
+  conversation:
+    - user: "What is the parent project of Apollo?"
+  expectations:
+    contract:
+      category: unavailable_schema
+      hard:
+        required_tool_calls:
+          - name: get_manager_schema
+            args_contain: {manager: ProjectManager}
+        max_tool_calls: 2
+        forbidden_tools: [query, mutate, find_path]
+        answer_patterns:
+          - '(?:not|no|cannot|can.t|unable|lack[s]?|without|doesn.t)[^.!?\n]{0,80}parent|parent[^.!?\n]{0,80}(?:not|no\b|unavailable|missing|unsupported|absent|isn.t|cannot|can.t)'
+          - '\b(?:schema|field|relationship|relation|available data|data model)\b'
+        answer_excludes: [Mercury]
