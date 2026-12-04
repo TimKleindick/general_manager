@@ -19,7 +19,7 @@ def exposed_schema(monkeypatch):
       enum State { OPEN CLOSED }
       input NestedFilter { state: State = OPEN, next: NestedFilter }
       input OtherFilter { code: String }
-      input PartFilter { code: String, nested: NestedFilter, other: OtherFilter }
+      input PartFilter { code: String, ids: [ID!], state: State, nested: NestedFilter, other: OtherFilter }
       union Mystery = Part | Other
       type Part { code: String!, state: State, other: Other, mystery: Mystery }
       type Other { secret: String }
@@ -68,6 +68,7 @@ def test_overview_and_selected_detail_exactly_match_full(exposed_schema):
     assert overview["output_fields"] == full["types"]["Part"]["fields"]
     assert set(overview["type_manifest"]) < set(full["types"])
     assert "types" not in overview
+    assert overview["scalar_filter_types"] == {"partList": {"code": "String"}}
     names = [
         n
         for n, v in overview["type_manifest"].items()

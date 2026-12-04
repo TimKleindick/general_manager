@@ -39,6 +39,8 @@ def test_details_discover_the_next_exact_inputs_and_enum_defaults():
     )
     assert set(first["type_manifest"]) == {
         "PartFilter",
+        "ID",
+        "State",
         "String",
         "NestedFilter",
         "OtherFilter",
