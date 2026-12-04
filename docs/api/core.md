@@ -452,6 +452,35 @@ comparison propagate unchanged.
 
 ## Inputs and domains
 
+### Calculation parameters
+
+::: general_manager.manager.input.CalculationParameter
+
+`CalculationParameter(type, *, required=False, default=None, min_value=None,
+max_value=None, validator=None, normalizer=None)` declares a scalar applied to
+each selected calculation. Import it from `general_manager` or
+`general_manager.manager`. Supported types are `str`, `bool`, `int`, `float`,
+`Decimal`, `date`, and `datetime`. Bounds, validation and normalization follow
+`Input` semantics described below. An omitted optional value defaults to `None`
+or the declared default; explicit `None` does not select the default. A required
+parameter cannot have a non-`None` default. Unsupported types, contradictory
+required/default declarations, and an enumerated input depending on a parameter
+raise `InvalidCalculationParameterError` (a `TypeError`) from
+`general_manager.manager.input`. Parameter values participate in calculation
+identity and cache keys, but do not enumerate series. Added in 0.95.0.
+
+`CalculationBucket.with_parameters(**parameters)` returns a new lazy bucket;
+it retains filters, exclusions and ordering and merges the supplied values with
+previous bindings, replacing matching names. An empty call returns a copy.
+Unknown names raise `UnknownInputFieldError` (a `ValueError`) from
+`general_manager.utils.filter_parser`. Required parameters missing or `None`
+raise `MissingInputArgumentsError` on evaluation of a lazy population; normal
+input conversion and validation errors also propagate. Explicitly empty buckets
+remain empty. Rebinding reevaluates parameter-dependent property filters.
+Parameters themselves cannot be used as filter or exclude operands. Counts and
+pagination count selected series. The [recipe](../examples/graphql_queries.md#bind-calculation-series-parameters)
+shows both Python and GraphQL use.
+
 ::: general_manager.manager.input.Input
 
 `Input(type, possible_values=None, depends_on=None, *, required=True,

@@ -1350,3 +1350,35 @@ remove already registered fields: rebuild/restart the schema to apply changes.
 This option affects only generated CRUD exposure, not read queries, custom
 mutations, Python writes, or permission enforcement. Interface capabilities still
 limit which opted-in operations can be generated.
+
+## Bind parameters to a calculation list
+
+Declare each series identifier as an `Input` with an enumerable domain and
+window or override values as `CalculationParameter` on the same
+`CalculationInterface`. Use `filter` to select series, and `parameters` to
+supply values to every selected calculation. For example, a manager with
+`edition = Input(int, possible_values=(2026, 2027))` and
+`end_month = CalculationParameter(date)` can be queried as follows:
+
+```graphql
+query {
+  parameterSeriesList(filter: {edition: 2026}, parameters: {endMonth: "2026-03-01"}) {
+    pageInfo { totalCount }
+    items { edition totals }
+  }
+}
+```
+
+Register the manager at application startup and grant the caller read access as
+usual. Generated reverse calculation lists accept the same argument. The
+parameter input is required if any parameter is required; its required fields
+must also be supplied. Detail queries use flat arguments instead. Parameters
+are not filter, sort, or group keys. Applying a nonempty parameter input to an authorized, already
+materialized relation produces a GraphQL error; parameters do not bypass read
+permissions.
+
+For a complete manager and Python binding example, see the
+[series recipe](../examples/graphql_queries.md#bind-calculation-series-parameters).
+The [concept](../concepts/interfaces/computed_data_interfaces.md#bind-parameters-to-a-calculation-series)
+and [API reference](../api/graphql.md#calculation-series-parameters) describe
+semantics and compatibility.

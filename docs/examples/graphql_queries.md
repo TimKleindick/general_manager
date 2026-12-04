@@ -718,3 +718,58 @@ query ProjectSummary($id: ID!) {
 ```
 
 Use these patterns as a starting point and adapt filters or selections to your domain.
+
+## Bind calculation series parameters
+
+In an initialized Django application, register this manager with the normal
+read permissions for your application. Each edition is one series; `end_month`
+changes its calculated values without adding editions.
+
+```python
+from datetime import date
+
+from general_manager import CalculationParameter
+from general_manager.bucket import CalculationBucket
+from general_manager.interface import CalculationInterface
+from general_manager.manager import GeneralManager, Input, graph_ql_property
+
+
+class ParameterSeries(GeneralManager):
+    edition: int
+    end_month: date | None
+    factor: int
+
+    class Interface(CalculationInterface):
+        edition = Input(int, possible_values=(2026, 2027))
+        end_month = CalculationParameter(date)
+        factor = CalculationParameter(int, default=1)
+
+    @graph_ql_property
+    def totals(self) -> int:
+        last = self.end_month.month if self.end_month else 6
+        return sum(self.factor * i for i in range(1, last + 1))
+
+
+base = CalculationBucket(ParameterSeries).filter(edition=2026)
+window = base.with_parameters(end_month=date(2026, 3, 1))
+assert window.count() == base.count() == 1
+assert window[0].totals == 6
+assert window.with_parameters(factor=2)[0].totals == 12
+assert base[0].totals == 21
+```
+
+With the manager registered and read access granted, send this query to the
+generated schema:
+
+```graphql
+query {
+  parameterSeriesList(filter: {edition: 2026}, parameters: {endMonth: "2026-03-01"}) {
+    pageInfo { totalCount }
+    items { edition totals }
+  }
+}
+```
+
+The result contains one item with `edition: 2026` and `totals: 6`.
+See the [task guide](../howto/expose_via_graphql.md#bind-parameters-to-a-calculation-list)
+and [Python API reference](../api/core.md#calculation-parameters).
