@@ -18,6 +18,26 @@ Generated resolvers apply manager and field permissions in the request context.
 See [where permissions run](../concepts/permission/index.md#where-permissions-run)
 before using a custom resolver or invoking Python managers directly.
 
+## Calculation series parameters
+
+Generated root and reverse calculation list fields with declared
+`CalculationParameter` fields accept `parameters: <Manager>Parameters`.
+The generated input contains the declared scalar fields, using GraphQL's type
+mapping and camel-case names. The input argument is non-null if any field is
+required, and required fields are non-null. Parameter names are omitted from
+filter, sorting, and grouping options. Detail queries continue to accept flat
+constructor arguments. Calculations without parameters retain their previous
+schema. This list argument was added in 0.95.0.
+
+Parameters bind before filters, grouping, sorting, and pagination; they do not
+expand the selected population or bypass permissions. Supplying nonempty parameters to an authorized, materialized rather than lazy
+calculation relation raises a GraphQL error with
+`Parameters require a lazy calculation relation.` Required and scalar input
+errors are also reported through GraphQL. See the
+[task guide](../howto/expose_via_graphql.md#bind-parameters-to-a-calculation-list),
+[recipe](../examples/graphql_queries.md#bind-calculation-series-parameters),
+and [Python contract](core.md#calculation-parameters).
+
 ## Typed calculation list arguments
 
 `Input(list[T])` generates a required list with non-null elements;

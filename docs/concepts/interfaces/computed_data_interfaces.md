@@ -386,3 +386,9 @@ The manager defines what the parameters mean. For a windowed series, compute
 details and totals from the same window. Bounds on result points do not change
 row permissions, and a series with no points in the selected window can still
 be returned with an empty result.
+
+Follow the [task guide](../../howto/expose_via_graphql.md#bind-parameters-to-a-calculation-list)
+or try the [complete recipe](../../examples/graphql_queries.md#bind-calculation-series-parameters).
+The [Python](../../api/core.md#calculation-parameters) and
+[GraphQL](../../api/graphql.md#calculation-series-parameters) references cover
+signatures and errors.
