@@ -31,8 +31,8 @@ class Project(GeneralManager):
 Each list contains permission expressions evaluated by
 `validate_permission_string`. Expressions name registered permission functions:
 
-- Built-in keywords such as `public`, `isAuthenticated`, `isAdmin` (Django staff
-  access), or `inGroup:project-editors`.
+- Built-in keywords such as `public`, `denyAll`, `isAuthenticated`, `isAdmin`
+  (Django staff access), or `inGroup:project-editors`.
 - Custom keywords added with `register_permission`; see
   [custom permission functions](#custom-permission-functions).
 
@@ -47,6 +47,13 @@ action is allowed. Within one expression, `&` is an AND operator, so
 is used while planning read access: a static deny in an AND expression denies that
 alternative, a static allow contributes no additional restriction, and the
 remaining mapping or instance checks determine conditional alternatives.
+
+Use `__delete__ = ["denyAll"]`, for example, to deny an operation without
+depending on a field value that is unlikely to occur. You can also use it in a
+field rule. A read gate containing only `denyAll` excludes all rows without
+per-instance checks. It is not a veto over other alternatives in the same list:
+an allowed alternative can still grant access. The usual superuser bypass
+still applies. Do not use an empty rule list to express a denial.
 
 Manager writes enforce these policies with the actor supplied as `creator_id`.
 Read policies are enforced by generated GraphQL or an explicit caller-owned
