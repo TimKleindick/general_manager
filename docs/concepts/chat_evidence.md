@@ -25,18 +25,21 @@ completion authority. If two consecutive tool rounds return only previously
 observed calls/results without new evidence or links, the scheduler stops with
 `manager_unresolved` rather than asking the model again. The first repeated
 round gives the executor a chance to act on the feedback. Altered filters,
-different pages, changed schema results and new compatible evidence links do
-not trigger this rule. This is not a general round limit.
+different pages, changed schema results, restored schema freshness, and new
+compatible evidence links do not trigger this rule. This is not a general round
+limit.
 
 ## Exact query fields
 
 A planned query requirement can declare `query_field` with its exact GraphQL
 `manager` and direct scalar `field`, plus `direction` (`ASC` or `DESC`) when the
 first native `orderBy` term matters. To satisfy the requirement, a read must
-explicitly select that field, match the declared primary order if any, and
-return a non-null scalar in that field on each row. A genuinely complete empty
-read is still evidence. Results with another field, sort, or a missing value
-can guide the executor but cannot satisfy that requirement.
+explicitly select that field at the top level, match the declared primary order
+if any, and return a non-null scalar in that field on each row. String and
+structured direct selections are equivalent. A native order term with no
+`direction` uses the GraphQL default `ASC`. A genuinely complete empty read is
+still evidence. Results with another field, sort, or a missing value can guide
+the executor but cannot satisfy that requirement.
 
 For example, a plan that explicitly requires the creation timestamp cannot
 use a row ordered by ID as proof of the most recently created project. This

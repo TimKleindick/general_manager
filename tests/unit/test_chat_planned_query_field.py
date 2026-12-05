@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from general_manager.chat.planned.evidence import (
@@ -9,7 +11,13 @@ from general_manager.chat.planned.evidence import (
     EvidenceStore,
     canonical_call_identity,
 )
-from general_manager.chat.planned.validation import PlanValidationError, validate_plan
+from general_manager.chat.planned.evidence_selection import requirement_coverage
+from general_manager.chat.planned.models import QueryFieldBinding
+from general_manager.chat.planned.validation import (
+    PlanValidationError,
+    validate_dynamic_children,
+    validate_plan,
+)
 
 
 def _plan(*, binding_kind="query", binding=None):
@@ -38,7 +46,14 @@ def _plan(*, binding_kind="query", binding=None):
 
 
 def _query_result(
-    *, manager="Project", fields=None, primary="createdAt", direction="DESC", data=None
+    *,
+    manager="Project",
+    fields=None,
+    primary="createdAt",
+    direction="DESC",
+    primary_term=None,
+    data=None,
+    complete=True,
 ):
     fields = ["id", "createdAt"] if fields is None else fields
     data = [{"id": 5, "createdAt": "2026-03-01T10:21:00Z"}] if data is None else data
@@ -49,7 +64,9 @@ def _query_result(
             "fields": fields,
             "arguments": {
                 "orderBy": [
-                    {"field": primary, "direction": direction},
+                    {"field": primary, "direction": direction}
+                    if primary_term is None
+                    else primary_term,
                     {"field": "id", "direction": "DESC"},
                 ]
             },
@@ -61,7 +78,7 @@ def _query_result(
         "query",
         identity,
         None,
-        {"data": data, "complete": True},
+        {"data": data, "complete": complete},
     )
 
 
@@ -69,6 +86,16 @@ def _query_result(
     ("case", "allowed"),
     [
         ({}, True),
+        ({"fields": ["id", {"field": "createdAt"}]}, True),
+        ({"fields": [{"field": "createdAt", "arguments": {}, "fields": None}]}, True),
+        ({"fields": [{"createdAt": None}]}, True),
+        ({"fields": [{"field": "project", "fields": ["createdAt"]}]}, False),
+        ({"fields": [{"project": ["createdAt"]}]}, False),
+        ({"fields": [{"field": "createdAt", "fields": ["id"]}]}, False),
+        ({"fields": [{"field": "createdAt", "arguments": []}]}, False),
+        ({"fields": [{"field": "createdAt", "extra": True}]}, False),
+        ({"fields": [True]}, False),
+        ({"fields": "createdAt"}, False),
         ({"manager": "Customer"}, False),
         ({"fields": ["id", "modifiedAt"], "primary": "modifiedAt"}, False),
         ({"fields": ["id"], "primary": "id"}, False),
@@ -78,6 +105,8 @@ def _query_result(
         ({"data": [{"id": 5, "createdAt": None}]}, False),
         ({"data": [{"id": 5, "createdAt": {"not": "scalar"}}]}, False),
         ({"data": []}, True),  # A genuinely complete empty matching read is evidence.
+        ({"data": [], "complete": False}, False),
+        ({"data": {"createdAt": "not rows"}}, False),
     ],
 )
 def test_exact_declared_field_and_sort_are_required_for_evidence(case, allowed):
@@ -110,3 +139,74 @@ def test_field_only_binding_does_not_require_a_sorting_direction():
 def test_invalid_query_field_bindings_are_rejected(kind, binding):
     with pytest.raises(PlanValidationError):
         validate_plan(_plan(binding_kind=kind, binding=binding))
+
+
+@pytest.mark.parametrize(
+    ("direction", "term", "allowed"),
+    [
+        ("ASC", {"field": "createdAt"}, True),
+        ("ASC", {"field": "createdAt", "direction": "ASC"}, True),
+        ("ASC", {"field": "createdAt", "direction": None}, False),
+        ("ASC", {"field": "createdAt", "extra": True}, False),
+        ("ASC", "createdAt", False),
+        ("DESC", {"field": "createdAt"}, False),
+    ],
+)
+def test_primary_order_uses_effective_direction(direction, term, allowed):
+    plan = _plan(
+        binding={"manager": "Project", "field": "createdAt", "direction": direction}
+    )
+    (requirement,) = validate_plan(plan).tasks[0].requirements
+    assert (
+        EvidenceStore().can_link(requirement, _query_result(primary_term=term))
+        is allowed
+    )
+
+
+@pytest.mark.parametrize(
+    "identity",
+    ["invalid JSON", "[]", '{"name":"find_path"}', '{"name":"query","args":[]}'],
+)
+def test_a_binding_requires_recoverable_query_arguments(identity):
+    (requirement,) = validate_plan(_plan()).tasks[0].requirements
+    malformed = replace(_query_result(), call_identity=identity)
+    assert not EvidenceStore().can_link(requirement, malformed)
+
+
+def test_missing_criterion_is_explained_when_a_proxy_is_selected():
+    (requirement,) = validate_plan(_plan()).tasks[0].requirements
+    store = EvidenceStore()
+    proxy = store.add(_query_result(fields=["id"], primary="id"))
+    assert requirement_coverage(store, "root", requirement, [proxy]) == (
+        False,
+        {
+            "requirement_id": "creation",
+            "kind": "query",
+            "code": "missing_selected_evidence",
+            "query_field": {
+                "manager": "Project",
+                "field": "createdAt",
+                "direction": "DESC",
+            },
+        },
+    )
+
+
+def test_unordered_binding_round_trips_without_an_explicit_direction():
+    supplied = {"manager": "Project", "field": "createdAt"}
+    assert QueryFieldBinding.from_mapping(supplied).as_mapping() == supplied
+
+
+@pytest.mark.parametrize("kind", ["path", "query"])
+def test_dynamic_admission_revalidates_runtime_field_bindings(kind):
+    (parent,) = validate_plan(_plan()).tasks
+    (requirement,) = parent.requirements
+    invalid = replace(
+        requirement,
+        kind=kind,
+        query_field=object() if kind == "query" else requirement.query_field,
+    )
+    parent = replace(parent, requirements=(invalid,))
+    with pytest.raises(PlanValidationError) as error:
+        validate_dynamic_children(parent, {"children": []}, ())
+    assert error.value.path == "$.requirements[0].query_field"

@@ -347,11 +347,16 @@ class EvidenceStore:
         }
         return records if set(requirement.schema.types) <= covered else ()
 
-    def observe_schema(self, task_id: str, payload: object) -> None:
-        """Observe turn-wide freshness, including unlinked feedback from other tasks."""
-        if _schema_metadata(payload):
-            assert isinstance(payload, Mapping)
-            self._schema_snapshots[payload["manager"]] = payload["snapshot"]
+    def observe_schema(self, task_id: str, payload: object) -> bool:
+        """Observe turn-wide freshness and report any snapshot change."""
+        if not _schema_metadata(payload):
+            return False
+        assert isinstance(payload, Mapping)
+        manager, snapshot = payload["manager"], payload["snapshot"]
+        if self._schema_snapshots.get(manager) == snapshot:
+            return False
+        self._schema_snapshots[manager] = snapshot
+        return True
 
     def invalidate_schema(self, task_id: str, manager: str) -> None:
         """A failed capture or stale token revokes this manager's turn-wide proof."""
@@ -443,6 +448,21 @@ def _schema_compatible(
     return binding.view != "detail" or bool(set(binding.types) & set(payload["types"]))
 
 
+def _selects_direct_field(selection: object, field: str) -> bool:
+    if isinstance(selection, str):
+        return selection == field
+    if not isinstance(selection, Mapping):
+        return False
+    if "field" not in selection:
+        return selection == {field: None}
+    return (
+        selection["field"] == field
+        and selection.get("fields") is None
+        and set(selection) <= {"field", "arguments", "fields"}
+        and isinstance(selection.get("arguments", {}), Mapping)
+    )
+
+
 def _query_field_compatible(binding: QueryFieldBinding, record: EvidenceRecord) -> bool:
     try:
         call = json.loads(record.call_identity)
@@ -454,7 +474,9 @@ def _query_field_compatible(binding: QueryFieldBinding, record: EvidenceRecord) 
     if not isinstance(args, Mapping) or args.get("manager") != binding.manager:
         return False
     fields = args.get("fields")
-    if not isinstance(fields, list) or binding.field not in fields:
+    if not isinstance(fields, list) or not any(
+        _selects_direct_field(selection, binding.field) for selection in fields
+    ):
         return False
     if binding.direction is not None:
         arguments = args.get("arguments")
@@ -462,7 +484,11 @@ def _query_field_compatible(binding: QueryFieldBinding, record: EvidenceRecord) 
         if (
             not isinstance(order, list)
             or not order
-            or order[0] != {"field": binding.field, "direction": binding.direction}
+            or not isinstance(order[0], Mapping)
+            or not set(order[0]) <= {"field", "direction"}
+            or order[0].get("field") != binding.field
+            # Match the generated GraphQL input's default, not an absent term.
+            or order[0].get("direction", "ASC") != binding.direction
         ):
             return False
     payload = record.payload()

@@ -2,10 +2,12 @@
 
 import asyncio
 
+import pytest
+
 from general_manager.chat.planned.evidence_selection import covers_requirement
 from general_manager.chat.planned.models import PlannedTask
 from general_manager.chat.providers.base import ToolCallEvent
-from tests.unit.test_chat_planned_tool_feedback import _runner
+from tests.unit.test_chat_planned_tool_feedback import _record_rounds, _runner
 from tests.unit.test_chat_schema_requirements import (
     B,
     requirement,
@@ -113,5 +115,67 @@ def test_failed_schema_capture_revokes_prior_schema_proof():
         )
         assert result == {"status": "error", "code": "tool_failed"}
         assert not runner.requirements_satisfied(runtime)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_restoring_schema_invalidated_by_another_root_is_progress(
+    monkeypatch, complete
+):
+    req = requirement("overview", [])
+    primary = PlannedTask("t", "Inspect Part", (), (req,), ("s",), ())
+    other = PlannedTask("other", "Check Part snapshot", (), (req,), ("s",), ())
+    unchanged = record("original", "overview").payload()
+    invalid = {"status": "error", "code": "schema_snapshot_mismatch"}
+    outputs = iter(
+        [unchanged, unchanged, invalid, unchanged, unchanged]
+        + ([] if complete else [unchanged])
+    )
+    runner = _runner(lambda *_: next(outputs), tasks=[primary, other])
+    runtime = runner.runtimes["t"]
+
+    def schema_call(call_id):
+        return ToolCallEvent(call_id, "get_manager_schema", {"manager": "Part"})
+
+    _record_rounds(
+        monkeypatch,
+        [
+            schema_call("original"),
+            schema_call("first-duplicate"),
+            schema_call("restored"),
+            schema_call("fresh-duplicate"),
+            {"action": "complete", "evidence_ids": ["t:schema:1"]}
+            if complete
+            else schema_call("second-fresh-duplicate"),
+        ],
+    )
+
+    async def run():
+        await runner._execute_one_pass(runtime, ())
+        (original,) = runner.evidence.for_requirement("t", req)
+        await runner._execute_one_pass(runtime, ())
+        assert runtime.repeated_read_rounds == 1
+
+        result, progress = await runner.execute_tool(
+            runner.runtimes["other"], schema_call("failed")
+        )
+        assert result == invalid and not progress
+        assert not runner.requirements_satisfied(runtime)
+
+        await runner._execute_one_pass(runtime, ())
+        assert runtime.status == "running"
+        assert runtime.last_tool_round == {"evidence_or_links_changed": True}
+        assert runtime.repeated_read_rounds == 0
+        assert runner.evidence.for_requirement("t", req) == (original,)
+        assert runner.evidence.records == (original,)
+
+        await runner._execute_one_pass(runtime, ())
+        assert runtime.status == "running"
+        assert runtime.repeated_read_rounds == 1
+        await runner._execute_one_pass(runtime, ())
+        assert runtime.status == ("resolved" if complete else "blocked")
+        if not complete:
+            assert runtime.reason == "manager_unresolved"
 
     asyncio.run(run())
