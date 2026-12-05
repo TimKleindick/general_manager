@@ -25,8 +25,12 @@ no schema visibility or authorization.
 
 Inspection protocol 3 starts with an overview. It contains executable root
 signatures and defaults, output-field signatures, relations, relation-path type
-signatures and a `type_manifest` of immediate references. It does not include the
-transitive graph of every nested filter type.
+signatures and a `type_manifest` of immediate references. When present,
+`scalar_filter_types` maps each root to its directly usable scalar filter keys
+and their exact GraphQL types. A read whose selections and filter types are
+already present in the overview does not require a separate detail request.
+Nested, list, enum and other unlisted inputs still need targeted inspection
+when their definitions are required.
 
 A detail request supplies a nonempty unique list of exact observed type names
 and the same manager's overview snapshot. It returns those definitions exactly,

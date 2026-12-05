@@ -449,8 +449,10 @@ PLAN_COMPACTNESS_RULE = (
 )
 
 PLAN_READ_EFFICIENCY_RULE = (
-    "For newly planned work, keep discovery scoped to an explicit overview and load only "
-    "the observed input/output types required for the requested query and calculation. "
+    "For direct query fields and scalar filters, plan overview and query requirements, "
+    "not speculative detail requirements. Use current overview output_fields and the "
+    "chosen root's scalar_filter_types. Load details only for definitions actually missing "
+    "for the requested query or required by a calculation witness. "
     "When calculation witnesses need details whose exact type names are not yet observed, "
     "declare same-task schema requirements with manager, view=detail, types=[] and "
     "snapshot=current before the dependent calculation. The executor discovers and "

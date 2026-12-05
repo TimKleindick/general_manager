@@ -59,10 +59,10 @@ def role_messages(role):
 @pytest.mark.parametrize(
     "role,expected_digest",
     [
-        ("planner", "b345fb35d4c5e544ae824bf3e08319c3eafa8eee590fe156462a6538b75272ab"),
+        ("planner", "8d27456e71dcc796e61eb922acf8d678f4a3fc8b62adbcd1659a78717c2da625"),
         (
             "executor",
-            "9fb129f5e168d96b8107c88404190dd09cb9e6ea9bd79a34ce2b5a34fe480042",
+            "9e032d066ecbaa3db7080eae3230b78e1f1f777899d8eb840c063d55cc8b2ece",
         ),
         (
             "synthesis",
@@ -71,8 +71,9 @@ def role_messages(role):
     ],
 )
 def test_role_system_instructions_match_evaluated_contract(role, expected_digest):
-    # Assembled from the independently frozen 7e465eb2 evaluation source. Changes
-    # to this contract need explicit review; application context is not hashed.
+    # Synthesis retains the frozen 7e465eb2 digest. The planner and executor
+    # updates were exercised in the ten-case scalar-schema A/B on b75c0ab7.
+    # Further changes need review; application context is not hashed.
     messages = role_messages(role)
     systems = [message.content for message in messages if message.role == "system"]
     assert systems.count(APPLICATION) == 1
