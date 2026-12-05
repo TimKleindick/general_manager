@@ -140,7 +140,7 @@ def test_discovery_schema_and_query_reach_next_executor_in_order_with_exact_ids(
     assert runner.messages == []
 
 
-def test_cached_results_keep_each_call_id_without_new_execution_or_progress(
+def test_cached_results_keep_each_call_id_before_stalled_discovery_stops(
     monkeypatch,
 ):
     executed = []
@@ -149,26 +149,25 @@ def test_cached_results_keep_each_call_id_without_new_execution_or_progress(
     runtime = runner.runtimes["task_1"]
     requests = [
         ToolCallEvent(f"search-{index}", "search_managers", {"query": "parts"})
-        for index in range(4)
+        for index in range(5)
     ]
-    calls = _record_rounds(
-        monkeypatch, [*requests, {"action": "block", "reason": "manager_unresolved"}]
-    )
+    calls = _record_rounds(monkeypatch, requests)
     asyncio.run(runner.run_task(runtime))
-    assert [role for role, *_ in calls] == ["executor"] * 5
+
+    assert [role for role, *_ in calls] == ["executor"] * 3
     assert len(executed) == 1
     assert [
-        message.tool_call_id
+        (message.tool_call_id, message.tool_result)
         for message in _pairs(calls[-1][1])
         if message.role == "tool"
-    ] == ["search-0", "search-1", "search-2", "search-3"]
-    assert all(
-        message.tool_result == payload
-        for message in _pairs(calls[-1][1])
+    ] == [("search-0", payload), ("search-1", payload)]
+    assert [
+        (message.tool_call_id, message.tool_result)
+        for message in runtime.tool_history
         if message.role == "tool"
-    )
+    ] == [(f"search-{index}", payload) for index in range(3)]
     assert runtime.reason == "manager_unresolved"
-    assert runner.prepared.budget.subtree_count("task_1") == 5
+    assert runner.prepared.budget.subtree_count("task_1") == 3
     assert runner.evidence.records == ()
 
 
