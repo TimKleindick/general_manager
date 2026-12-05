@@ -58,6 +58,11 @@ class BudgetedTransport:
     input_bytes: int = 0
     compact: bool = False
     case_ceiling: int | None = None
+    input_token_budget: int | None = None
+    case_input_tokens: int = 0
+
+    def start_case(self) -> None:
+        self.case_input_tokens = 0
 
     async def stream(self, payload: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
         from experiments.siwc_eval.errors import EvalError
@@ -72,12 +77,29 @@ class BudgetedTransport:
             self.case_ceiling is not None and self.attempts >= self.case_ceiling
         ):
             raise EvalError("local_eval_request_budget_exhausted")
+        if (
+            self.input_token_budget is not None
+            and self.case_input_tokens >= self.input_token_budget
+        ):
+            raise EvalError("local_eval_input_token_budget_exhausted")
         body = _rewrite_catalog(payload) if self.compact else payload
         size = len(json.dumps(body, ensure_ascii=False).encode())
         self.attempts += 1
         self.input_bytes += size
         async with aclosing(self.transport.stream(body)) as events:
             async for event in events:
+                if (
+                    self.input_token_budget is not None
+                    and event.get("type") == "response.completed"
+                ):
+                    usage = event.get("response", {}).get("usage")
+                    tokens = (
+                        usage.get("input_tokens")
+                        if isinstance(usage, Mapping)
+                        else None
+                    )
+                    if type(tokens) is int and tokens >= 0:
+                        self.case_input_tokens += tokens
                 yield event
 
 
@@ -114,13 +136,23 @@ def _fixture_key(case: Mapping[str, Any]) -> tuple[int, str, str]:
 
 
 def _confirm(
-    case_ids: list[str], model: str, max_requests: int, *, compare_catalog: bool
+    case_ids: list[str],
+    model: str,
+    max_requests: int,
+    *,
+    compare_catalog: bool,
+    input_token_budget: int | None,
 ) -> bool:
     if not sys.stdin.isatty():
         return False
     print(
         f"ChatGPT plan: {model}; cases: {', '.join(case_ids)}; "
         f"at most {max_requests} model calls; no Azure or API-key fallback."
+        + (
+            f" Observed input-token budget per case variant: {input_token_budget}."
+            if input_token_budget is not None
+            else ""
+        )
         + (" Compare current and compact catalogs." if compare_catalog else "")
     )
     try:
@@ -143,6 +175,7 @@ async def _run_cases(
     for index, case in enumerate(request["cases"]):
         variants = ("current", "compact") if index % 2 == 0 else ("compact", "current")
         for variant in variants if compare else ("current",):
+            transport.start_case()
             before = transport.attempts
             before_bytes = transport.input_bytes
             transport.compact = variant == "compact"
@@ -183,6 +216,7 @@ def run_local(
     output: Path | None,
     compare_catalog: bool = False,
     confirm_live: bool = False,
+    input_token_budget: int | None = None,
 ) -> int:
     """Use only the account's plan and require explicit on-device launch."""
     if (
@@ -192,6 +226,11 @@ def run_local(
         or not 1 <= max_requests <= MAX_REQUESTS
     ):
         message = f"live requires --model and --max-requests from 1 to {MAX_REQUESTS}"
+        raise ValidationError(message)
+    if input_token_budget is not None and (
+        type(input_token_budget) is not int or input_token_budget < 1
+    ):
+        message = "input token budget must be a positive integer when enabled"
         raise ValidationError(message)
     if not 1 <= request["whole_turns"] <= max_requests:
         message = "request budget cannot cover the explicit selection"
@@ -210,7 +249,11 @@ def run_local(
         raise ValidationError(message)
     source = _local_source()
     if not confirm_live and not _confirm(
-        request["case_ids"], model, max_requests, compare_catalog=compare_catalog
+        request["case_ids"],
+        model,
+        max_requests,
+        compare_catalog=compare_catalog,
+        input_token_budget=input_token_budget,
     ):
         message = "confirm live execution in an interactive local terminal"
         raise ValidationError(message)
@@ -229,6 +272,7 @@ def run_local(
         "comparison": "catalog" if compare_catalog else None,
         "model": model,
         "max_requests": max_requests,
+        "input_token_budget": input_token_budget,
         "complete": False,
         "case_ids": request["case_ids"],
         "results": [],
@@ -244,7 +288,9 @@ def run_local(
             token = session.access_token()
             select_model(json_request(API + "/models", token=token), model)
             wire = LiveTransport(token)
-            transport = BudgetedTransport(wire, model, max_requests)
+            transport = BudgetedTransport(
+                wire, model, max_requests, input_token_budget=input_token_budget
+            )
             try:
                 asyncio.run(_run_cases(runtime, request, transport, report))
             finally:

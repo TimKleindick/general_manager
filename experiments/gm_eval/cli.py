@@ -215,6 +215,11 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--max-requests", type=int, help="Run only: total model request budget (1-16)."
     )
+    command.add_argument(
+        "--input-token-budget",
+        type=int,
+        help="Run only: optional reported input-token budget per case variant; off by default.",
+    )
     command.add_argument("--seed", type=int, default=17)
     command.add_argument(
         "--profile",
@@ -348,6 +353,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if (
                 options.model is not None
                 or options.max_requests is not None
+                or options.input_token_budget is not None
                 or options.compare_catalog
                 or options.confirm_live
             ):
@@ -373,12 +379,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             output=options.output,
             compare_catalog=options.compare_catalog,
             confirm_live=options.confirm_live,
+            input_token_budget=options.input_token_budget,
         )
     if (
         options.first_message is not None
         or options.prepare_only
         or options.model is not None
         or options.max_requests is not None
+        or options.input_token_budget is not None
         or options.compare_catalog
         or options.confirm_live
     ):

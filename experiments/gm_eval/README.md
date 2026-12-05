@@ -129,6 +129,13 @@ separate judge: the trace is available for scoring but a completed run alone
 does not establish answer quality. `--seed`, `--profile`, and `--scale` are
 offline-only. The offline `parity` command retains its own default sample.
 
+There is no input-token budget by default. To opt in for a live eval, pass
+`--input-token-budget N` (or `input_token_budget=N` to the local runner).
+It applies separately to each case and variant. The runner checks cumulative
+provider-reported input tokens before starting the next model call. A call
+can cross that threshold, and missing usage is not estimated, so this is not
+a hard provider or billing cap. Request bytes are still only measured.
+
 Optionally add `--first-message "Your explicit question"` to preparation and
 execution. It replaces only the first user message of **each** selected case;
 later messages are retained verbatim. An empty or whitespace-only override is

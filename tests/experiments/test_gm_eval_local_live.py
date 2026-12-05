@@ -118,6 +118,7 @@ def test_explicit_run_uses_the_saved_plan_and_no_external_launcher(
     assert "test-sentinel-token" not in data
     summary = json.loads(data)
     assert summary["model_requests"] == 0
+    assert summary["input_token_budget"] is None
     assert summary["token_usage"]["input_tokens"] is None
     assert summary["token_usage"]["reported_input_tokens"] == 15
     assert summary["token_usage"]["reported_output_tokens"] == 5
@@ -183,6 +184,75 @@ def test_transport_measures_large_bodies_without_an_input_budget():
 
     asyncio.run(exercise())
     assert len(calls) == 4
+
+
+def test_optional_input_token_budget_stops_between_calls_and_resets_per_variant():
+    class Wire:
+        async def stream(self, payload):
+            yield {
+                "type": "response.completed",
+                "response": {"usage": {"input_tokens": 11, "output_tokens": 8}},
+            }
+
+    async def exercise():
+        transport = live.BudgetedTransport(Wire(), "model", 6, input_token_budget=20)
+        payload = {"model": "model", "store": False, "stream": True}
+        for _ in range(2):
+            assert [event async for event in transport.stream(payload)]
+        assert transport.case_input_tokens == 22
+        with pytest.raises(EvalError, match="input_token_budget_exhausted"):
+            _ = [event async for event in transport.stream(payload)]
+        assert transport.attempts == 2
+
+        transport.start_case()
+        assert [event async for event in transport.stream(payload)]
+        assert transport.case_input_tokens == 11
+        assert transport.attempts == 3
+
+    asyncio.run(exercise())
+
+
+def test_cli_passes_optional_budget_without_an_environment_setting(
+    monkeypatch, tmp_path
+):
+    from experiments.gm_eval import cli
+
+    seen = []
+
+    def perform(request, **options):
+        seen.append(options["input_token_budget"])
+        return 0
+
+    monkeypatch.setattr(live, "run_local", perform)
+    args = [
+        "run",
+        "--case",
+        "E001",
+        "--model",
+        "model",
+        "--max-requests",
+        "8",
+        "--output",
+        str(tmp_path),
+    ]
+    assert cli.main(args) == 0
+    assert cli.main([*args, "--input-token-budget", "1000"]) == 0
+    assert seen == [None, 1000]
+
+
+@pytest.mark.parametrize("configured", [0, -4, True, 2.5])
+def test_bad_token_budget_never_starts_the_local_runner(
+    monkeypatch, tmp_path, configured
+):
+    monkeypatch.setattr(live, "_local_source", lambda: pytest.fail("invalid budget"))
+    with pytest.raises(ValueError, match="positive integer"):
+        live.run_local(
+            _request("E001"),
+            model="model",
+            max_requests=8,
+            output=tmp_path / "out",
+            input_token_budget=configured,
+        )
 
 
 def test_catalog_comparison_rewrites_only_the_planner_catalog_on_wire():
