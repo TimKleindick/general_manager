@@ -481,14 +481,15 @@ def _query_field_compatible(binding: QueryFieldBinding, record: EvidenceRecord) 
     if binding.direction is not None:
         arguments = args.get("arguments")
         order = arguments.get("orderBy") if isinstance(arguments, Mapping) else None
+        # Native GraphQL coerces a singleton order object to a one-item list.
+        if isinstance(order, list):
+            order = order[0] if order else None
         if (
-            not isinstance(order, list)
-            or not order
-            or not isinstance(order[0], Mapping)
-            or not set(order[0]) <= {"field", "direction"}
-            or order[0].get("field") != binding.field
+            not isinstance(order, Mapping)
+            or not set(order) <= {"field", "direction"}
+            or order.get("field") != binding.field
             # Match the generated GraphQL input's default, not an absent term.
-            or order[0].get("direction", "ASC") != binding.direction
+            or order.get("direction", "ASC") != binding.direction
         ):
             return False
     payload = record.payload()

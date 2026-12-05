@@ -36,10 +36,12 @@ A planned query requirement can declare `query_field` with its exact GraphQL
 first native `orderBy` term matters. To satisfy the requirement, a read must
 explicitly select that field at the top level, match the declared primary order
 if any, and return a non-null scalar in that field on each row. String and
-structured direct selections are equivalent. A native order term with no
-`direction` uses the GraphQL default `ASC`. A genuinely complete empty read is
-still evidence. Results with another field, sort, or a missing value can guide
-the executor but cannot satisfy that requirement.
+structured direct selections are equivalent. GraphQL treats a single `orderBy`
+object as a one-item list and uses `ASC` when the term omits `direction`. A
+complete empty read is still evidence. Results with another field, sort, or a
+missing value can guide the executor but cannot satisfy that requirement. A
+parent task can reuse a selected child read only if the read itself meets the
+parent's declared field and order.
 
 For example, a plan that explicitly requires the creation timestamp cannot
 use a row ordered by ID as proof of the most recently created project. This

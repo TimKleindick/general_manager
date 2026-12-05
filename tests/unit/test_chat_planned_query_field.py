@@ -52,25 +52,20 @@ def _query_result(
     primary="createdAt",
     direction="DESC",
     primary_term=None,
+    singleton=False,
     data=None,
     complete=True,
 ):
     fields = ["id", "createdAt"] if fields is None else fields
     data = [{"id": 5, "createdAt": "2026-03-01T10:21:00Z"}] if data is None else data
+    first = (
+        {"field": primary, "direction": direction}
+        if primary_term is None
+        else primary_term
+    )
+    order = first if singleton else [first, {"field": "id", "direction": "DESC"}]
     identity = canonical_call_identity(
-        "query",
-        {
-            "manager": manager,
-            "fields": fields,
-            "arguments": {
-                "orderBy": [
-                    {"field": primary, "direction": direction}
-                    if primary_term is None
-                    else primary_term,
-                    {"field": "id", "direction": "DESC"},
-                ]
-            },
-        },
+        "query", {"manager": manager, "fields": fields, "arguments": {"orderBy": order}}
     )
     return EvidenceRecord.create(
         "root:query:1",
@@ -141,6 +136,7 @@ def test_invalid_query_field_bindings_are_rejected(kind, binding):
         validate_plan(_plan(binding_kind=kind, binding=binding))
 
 
+@pytest.mark.parametrize("singleton", [False, True])
 @pytest.mark.parametrize(
     ("direction", "term", "allowed"),
     [
@@ -150,15 +146,21 @@ def test_invalid_query_field_bindings_are_rejected(kind, binding):
         ("ASC", {"field": "createdAt", "extra": True}, False),
         ("ASC", "createdAt", False),
         ("DESC", {"field": "createdAt"}, False),
+        ("DESC", {}, False),
+        ("DESC", [], False),
+        ("DESC", {"field": "createdAt", "direction": "DESC"}, True),
+        ("DESC", {"field": "modifiedAt", "direction": "DESC"}, False),
     ],
 )
-def test_primary_order_uses_effective_direction(direction, term, allowed):
+def test_primary_order_uses_effective_direction(direction, term, allowed, singleton):
     plan = _plan(
         binding={"manager": "Project", "field": "createdAt", "direction": direction}
     )
     (requirement,) = validate_plan(plan).tasks[0].requirements
     assert (
-        EvidenceStore().can_link(requirement, _query_result(primary_term=term))
+        EvidenceStore().can_link(
+            requirement, _query_result(primary_term=term, singleton=singleton)
+        )
         is allowed
     )
 

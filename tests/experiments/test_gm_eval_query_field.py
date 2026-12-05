@@ -29,18 +29,18 @@ def scenario(available, direction):
          ]}
     ]}
     planner = json.dumps({"plan":plan,"choices":[],"definition_bindings":[],"clarification_requests":[]})
-    def query(call_id, selected, priority, order):
+    def query(call_id, selected, priority, order, *, singleton=False):
         term = {"field":priority}
         if order is not None:
             term["direction"] = order
         return ToolCallEvent(call_id, "query", {"manager":manager, "fields":selected,
-             "arguments":{"orderBy":[term]}, "limit":1})
+             "arguments":{"orderBy":term if singleton else [term]}, "limit":1})
     complete = json.dumps({"action":"complete","evidence_ids":["root:query:1"]})
     wrong_order = "ASC" if available and direction == "DESC" else "DESC"
     executor = [query("original-field", ["id",field], field, wrong_order)]
     if available:
         correct_order = None if direction == "ASC" else direction
-        executor += [query("corrected-sort", ["id",{"field":field}], field, correct_order),
+        executor += [query("corrected-sort", ["id",{"field":field}], field, correct_order, singleton=True),
                      json.dumps({"action":"complete","evidence_ids":["root:query:2"]})]
     else:
         executor += [query("id-proxy", ["id","name"], "id", "DESC"), complete, complete]
@@ -99,8 +99,142 @@ finally:
     for label in ("desc", "asc_default"):
         available, available_consumer = results[label]
         assert available == available_consumer
+        assert available["tools"][1]["data"][0]["shippedAt"]
         assert available["terminal"]["type"] == "done"
         assert available["answer"] == available["tools"][1]["data"][0]["shippedAt"]
         assert available["roles"].count("synthesizer") == 1
     assert results["desc"][0]["answer"] == "2026-09-30"
     assert results["asc_default"][0]["answer"] == "2023-06-15"
+
+
+def test_child_query_only_satisfies_a_matching_parent_criterion():
+    results = _child("""
+import asyncio
+import json
+
+from experiments.gm_eval.runtime import bootstrap
+runtime = bootstrap(manager_count=5, snapshot="TREND")
+from experiments.gm_eval.execution.scripted import ScriptedFactory
+from experiments.gm_eval.harness import run_case
+from experiments.gm_eval.profiles import make_profile
+from general_manager.chat.providers.base import ToolCallEvent
+
+
+def criterion(manager, field, direction):
+    return {"manager":manager,"field":field,"direction":direction}
+
+
+def task(task_id, requirement, dependency=None):
+    return {"task_id":task_id,"objective":"Read the specified source field",
+            "depends_on":[dependency] if dependency else [],
+            "requirements":[requirement],"completion_criteria":["criterion"],
+            "routing_features":["has_dependency"] if dependency else []}
+
+
+def scenario(label):
+    missing = label == "missing"
+    mixed = label == "mixed"
+    manager,field,child_field = ("Project","createdAt","id") if missing else ("Shipment","shippedAt","shippedAt")
+    question = "Welches Projekt wurde zuletzt erstellt?" if missing else "When was the latest shipment?"
+    base = {"requirement_id":"criterion", "kind":"query", "operation":None,
+            "description":"Read the required direct field"}
+    root = task("root", {**base, "query_field":criterion(manager,field,"DESC")})
+    child_req = dict(base)
+    child_order = "DESC" if missing else "ASC"
+    if not mixed:
+        child_req["query_field"] = criterion(manager,child_field,child_order)
+    child = task("child", child_req, "root")
+    plan = {"intent":"read","tasks":[root]}
+    planner_reply = json.dumps({"plan":plan,"choices":[],"definition_bindings":[],"clarification_requests":[]})
+
+    def read(call_id, name, order):
+        return ToolCallEvent(call_id, "query", {"manager":manager,"fields":[name],
+            "arguments":{"orderBy":[{"field":name,"direction":order}]},"limit":1})
+
+    def complete(ids):
+        return json.dumps({"action":"complete","evidence_ids":ids})
+
+    executor = [json.dumps({"action":"spawn_children","children":[child]}),
+                read("child-read",child_field,child_order)]
+    child_ids = ["child:query:1"]
+    if mixed:
+        executor.append(read("child-compatible",child_field,"DESC"))
+        child_ids.append("child:query:2")
+    executor.append(complete(child_ids))
+    if missing:
+        executor.extend([read("root-attempt",field,"DESC"),read("root-retry",field,"DESC")])
+        synthesis = []
+    else:
+        if mixed:
+            evidence_id = "root:child:child:query:2"
+        else:
+            executor.append(read("root-corrected",field,"DESC"))
+            evidence_id = "root:query:1"
+        executor.append(complete([evidence_id]))
+        synthesis = [json.dumps({"answer":"Latest verified date: 2026-09-30", "evidence_ids":[evidence_id]})]
+    return {"id":"child-query-criterion","turns":[question]}, {"planner":[planner_reply],"executor":executor,"synthesizer":synthesis}
+
+
+def reference(messages, prefix="REFERENCE_DATA="):
+    return json.loads(next(item["content"].removeprefix(prefix) for item in reversed(messages)
+                           if item["role"]=="user" and item["content"].startswith(prefix)))
+
+
+async def run():
+    output = {}
+    for label in ("missing", "wrong_direction", "mixed"):
+        case, responses = scenario(label)
+        output[label] = []
+        for route in ("scheduler","consumer"):
+            report = await run_case(runtime, case, make_profile("weak-only"), ScriptedFactory(responses), route=route)
+            turn, = report["turns"]
+            calls = report["trace"]["provider_calls"]
+            resume = next((ref for call in calls if call["role"]=="executor"
+                           and (ref:=reference(call["messages"]))["task"]["task_id"]=="root"
+                           and "dependency_evidence" in ref), {})
+            synthesis = next((reference(call["messages"], "RESOLVED_REFERENCE_DATA=")["resolved_evidence"]
+                              for call in calls if call["role"]=="synthesizer"), [])
+            output[label].append({"answer":turn["answer"], "terminal":turn["terminal"],
+                "calls":[call["args"] for call in turn["tool_calls"]],
+                "results":[item["result"] for item in turn["tool_results"]],
+                "parent_records":[item["evidence_id"] for item in resume.get("task_evidence",[])],
+                "dependency_records":[item["evidence_id"] for item in resume.get("dependency_evidence",[])],
+                "synthesized":[(item["evidence_id"],item["payload"]["data"]) for item in synthesis]})
+    return output
+
+try:
+    print(json.dumps(asyncio.run(run())))
+finally:
+    runtime.close()
+""")
+    for scheduler, consumer in results.values():
+        assert scheduler == consumer
+
+    missing = results["missing"][0]
+    assert missing["results"][0]["data"][0]["id"]
+    assert missing["terminal"]["code"] == "manager_unresolved"
+    assert [call["fields"] for call in missing["calls"]] == [
+        ["id"],
+        ["createdAt"],
+        ["createdAt"],
+    ]
+    assert missing["dependency_records"] == ["child:query:1"]
+    assert missing["parent_records"] == []
+    assert not missing["answer"] and not missing["synthesized"]
+
+    wrong = results["wrong_direction"][0]
+    assert wrong["results"][0]["data"][0]["shippedAt"] == "2023-06-15"
+    assert wrong["terminal"]["type"] == "done"
+    assert wrong["results"][1]["data"][0]["shippedAt"] == "2026-09-30"
+    assert wrong["dependency_records"] == ["child:query:1"]
+    assert wrong["parent_records"] == []
+    assert wrong["synthesized"] == [["root:query:1", [{"shippedAt": "2026-09-30"}]]]
+
+    mixed = results["mixed"][0]
+    assert mixed["terminal"]["type"] == "done"
+    assert len(mixed["calls"]) == 2  # The root can reuse the matching child read.
+    assert mixed["dependency_records"] == ["child:query:1", "child:query:2"]
+    assert mixed["parent_records"] == ["root:child:child:query:2"]
+    assert mixed["synthesized"] == [
+        ["root:child:child:query:2", [{"shippedAt": "2026-09-30"}]]
+    ]

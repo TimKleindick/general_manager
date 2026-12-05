@@ -185,6 +185,66 @@ def test_child_calculation_is_recomputed_with_parent_owned_sources():
     assert runner.evidence.get("child:sum") is result
 
 
+def test_child_query_is_matched_to_the_compatible_parent_criterion():
+    from general_manager.chat.planned.models import QueryFieldBinding
+    from general_manager.chat.planned.scheduler import _TaskRuntime
+
+    def required(name, field):
+        return EvidenceRequirement(
+            name,
+            "query",
+            f"Read {field}",
+            None,
+            query_field=QueryFieldBinding("Project", field, "DESC"),
+        )
+
+    date = required("creation", "createdAt")
+    identity = required("identity", "id")
+    parent = replace(
+        _task("parent"),
+        requirements=(date, identity),
+        completion_criteria=(date.requirement_id, identity.requirement_id),
+    )
+    # The shared requirement ID must not take priority over the actual field.
+    child_req = replace(date, query_field=None)
+    child_task = replace(
+        _task("child"),
+        parent_id="parent",
+        requirements=(child_req,),
+        completion_criteria=(child_req.requirement_id,),
+    )
+    record = EvidenceRecord.create(
+        "child:query:1",
+        "child",
+        "query",
+        canonical_call_identity(
+            "query",
+            {
+                "manager": "Project",
+                "fields": ["id"],
+                "arguments": {"orderBy": [{"field": "id", "direction": "DESC"}]},
+            },
+        ),
+        {"tool": "query", "manager": "Project"},
+        {"data": [{"id": 5}]},
+    )
+    runner = _runner(lambda *_: pytest.fail("no tools"), tasks=[parent])
+    child = _TaskRuntime(
+        child_task,
+        "parent",
+        status="resolved",
+        selected_evidence_ids=(record.evidence_id,),
+    )
+    runner.runtimes["child"] = child
+    runner.evidence.add(record, requirement=child_req)
+    runner._adopt_child_evidence(runner.runtimes["parent"], child)
+
+    assert runner.evidence.for_requirement("parent", date) == ()
+    (adopted,) = runner.evidence.for_requirement("parent", identity)
+    assert adopted.evidence_id == "parent:child:child:query:1"
+    assert adopted.payload() == record.payload()
+
+
 @pytest.mark.parametrize("after_validation", [99.0, 100.0, 101.0])
 def test_completion_rechecks_deadline_after_real_coverage_validation(
     monkeypatch, after_validation
