@@ -45,8 +45,10 @@ replacement login or inference call. To evaluate an installed provider such as
 Ollama against packaged datasets, use the maintained
 [module CLI](../../docs/howto/run_chat_evals.md). Its settings, provider/model
 selection, comparison, fixture, filter and trace options remain available.
-Live SIWC evaluation continues to require an explicitly supplied transport and
-the current structural harness's authorization and admission gates.
+The local structural SIWC run binds its explicit model and budget after a
+terminal confirmation. It does not need a separate approved start record.
+Only the ChatGPT plan transport is used; see the structural harness for
+selection, isolation, and limits.
 
 ## Transport and authentication entry points
 
