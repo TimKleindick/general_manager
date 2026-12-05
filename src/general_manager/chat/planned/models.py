@@ -431,6 +431,45 @@ class SchemaBinding:
 
 
 @dataclass(frozen=True)
+class QueryFieldBinding:
+    """One exact direct scalar and optional primary native ordering for a read."""
+
+    manager: str
+    field: str
+    direction: Literal["ASC", "DESC"] | None = None
+
+    def __post_init__(self) -> None:
+        from general_manager.chat.schema_inspection import TYPE_NAME_PATTERN
+
+        if any(
+            not isinstance(name, str) or not TYPE_NAME_PATTERN.fullmatch(name)
+            for name in (self.manager, self.field)
+        ) or self.direction not in ("ASC", "DESC", None):
+            message = "invalid query manager/field/ordering binding."
+            raise ValueError(message)
+
+    def as_mapping(self) -> dict[str, object]:
+        result: dict[str, object] = {"manager": self.manager, "field": self.field}
+        if self.direction is not None:
+            result["direction"] = self.direction
+        return result
+
+    @classmethod
+    def from_mapping(cls, value: object) -> QueryFieldBinding:
+        from collections.abc import Mapping
+
+        if (
+            not isinstance(value, Mapping)
+            or set(value)
+            not in ({"manager", "field"}, {"manager", "field", "direction"})
+            or ("direction" in value and value["direction"] not in ("ASC", "DESC"))
+        ):
+            message = "invalid query field binding shape."
+            raise ValueError(message)
+        return cls(value["manager"], value["field"], value.get("direction"))
+
+
+@dataclass(frozen=True)
 class EvidenceRequirement:
     """One explicit piece of evidence needed to resolve a planned task."""
 
@@ -441,6 +480,7 @@ class EvidenceRequirement:
     binding: CalculationBinding | None = None
     binding_required: bool = False
     schema: SchemaBinding | None = None
+    query_field: QueryFieldBinding | None = None
 
 
 @dataclass(frozen=True)

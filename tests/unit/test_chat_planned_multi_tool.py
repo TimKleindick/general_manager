@@ -13,6 +13,7 @@ import pytest
 
 from general_manager.chat.planned.provider_calls import complete_provider_round
 from general_manager.chat.planned.scheduler import _Runner, _TaskRuntime
+from general_manager.chat.planned.schema_projection import logical_messages
 from general_manager.chat.providers.base import (
     ChatEvent,
     DoneEvent,
@@ -538,12 +539,10 @@ def test_next_request_keeps_detached_batch_arguments_results_and_evidence(
         expected_payload,
         expected_payload,
     ]
-    _assert_history_replayed(
-        provider.seen[1][2:],
-        runtime.tool_history,
-        _reference(provider.seen[1])["task_evidence"],
-    )
-    assert _reference(provider.seen[1])["task_evidence"] == [
+    replay = logical_messages(provider.seen[1])
+    observed_evidence = _reference(replay)["task_evidence"]
+    _assert_history_replayed(replay[2:], runtime.tool_history, observed_evidence)
+    assert observed_evidence == [
         {
             "evidence_id": "root:query:1",
             "kind": "query",

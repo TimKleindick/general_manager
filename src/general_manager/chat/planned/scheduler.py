@@ -855,6 +855,11 @@ def _executor_messages(
                     "description": req.description,
                     "operation": req.operation,
                     **(
+                        {"query_field": req.query_field.as_mapping()}
+                        if req.query_field is not None
+                        else {}
+                    ),
+                    **(
                         {"schema": req.schema.as_mapping()}
                         if req.schema is not None
                         else {}
@@ -2392,6 +2397,11 @@ class _Runner:
                 payload.update({"progress": "task_resolved"})
                 await self.audit("task_progress", payload)
                 return None
+            missing_query_field = any(
+                requirement.query_field is not None
+                and not self.evidence.for_requirement(runtime.task.task_id, requirement)
+                for requirement in runtime.task.requirements
+            )
             runtime.action_validation_error = action_validation_feedback(
                 "invalid_completion_evidence"
                 if not valid_ids
@@ -2405,11 +2415,11 @@ class _Runner:
                         runtime.task.requirements,
                         chosen,
                     )
-                    if valid_ids
+                    if valid_ids or missing_query_field
                     else None
                 ),
             )
-            return "provider_failed"
+            return "manager_unresolved" if missing_query_field else "provider_failed"
         if kind == "block":
             await self.set_blocked(
                 runtime,

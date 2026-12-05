@@ -217,6 +217,20 @@ SCHEMA_BINDING_SCHEMA = {
     ],
     "description": "Machine-checkable manager/view/types/snapshot scope. current means the latest successful inspection across all tasks in the current turn for that manager. Explicit detail with types=[] and snapshot=current is pending selective work: bind_schema must assign observed names and a concrete snapshot once before any evidence can satisfy it. Nonempty detail requires exact observed names; unspecified legacy schema requirements still require full inspection.",
 }
+QUERY_FIELD_BINDING_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["manager", "field"],
+    "properties": {
+        "manager": {"type": "string", "pattern": "^[_A-Za-z][_0-9A-Za-z]*$"},
+        "field": {"type": "string", "pattern": "^[_A-Za-z][_0-9A-Za-z]*$"},
+        "direction": {"enum": ["ASC", "DESC"]},
+    },
+    "description": "Bind a query to an exact direct scalar of the required manager. "
+    "When the result depends on the first or last rows, bind the required field and its "
+    "primary native order direction. Do not bind a proxy merely because the requested "
+    "criterion is unavailable.",
+}
 PLAN_SCHEMA: dict[str, object] = {
     "type": "object",
     "additionalProperties": False,
@@ -251,6 +265,7 @@ PLAN_SCHEMA: dict[str, object] = {
                                 "kind": {"enum": list(get_args(RequirementKind))},
                                 "description": dict(_TEXT),
                                 "schema": SCHEMA_BINDING_SCHEMA,
+                                "query_field": QUERY_FIELD_BINDING_SCHEMA,
                                 "binding": {
                                     "anyOf": [
                                         CALCULATION_BINDING_SCHEMA,
@@ -283,6 +298,10 @@ PLAN_SCHEMA: dict[str, object] = {
                                 {
                                     "if": {"properties": {"kind": {"const": "schema"}}},
                                     "else": {"not": {"required": ["schema"]}},
+                                },
+                                {
+                                    "if": {"properties": {"kind": {"const": "query"}}},
+                                    "else": {"not": {"required": ["query_field"]}},
                                 },
                             ],
                         },

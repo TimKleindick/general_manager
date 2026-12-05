@@ -28,6 +28,23 @@ round gives the executor a chance to act on the feedback. Altered filters,
 different pages, changed schema results and new compatible evidence links do
 not trigger this rule. This is not a general round limit.
 
+## Exact query fields
+
+A planned query requirement can declare `query_field` with its exact GraphQL
+`manager` and direct scalar `field`, plus `direction` (`ASC` or `DESC`) when the
+first native `orderBy` term matters. To satisfy the requirement, a read must
+explicitly select that field, match the declared primary order if any, and
+return a non-null scalar in that field on each row. A genuinely complete empty
+read is still evidence. Results with another field, sort, or a missing value
+can guide the executor but cannot satisfy that requirement.
+
+For example, a plan that explicitly requires the creation timestamp cannot
+use a row ordered by ID as proof of the most recently created project. This
+guard binds the criterion the planner actually declared. It does not infer a
+date from application data, validate the planner's initial interpretation of
+the user's wording, or prove that a limited page covers the requested
+population.
+
 ## Category lookups and business queries
 
 Category feedback distinguishes a partial lookup (`gather_complete_lookup`), a

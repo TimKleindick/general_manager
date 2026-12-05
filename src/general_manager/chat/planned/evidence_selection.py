@@ -70,6 +70,8 @@ def requirement_coverage(
     ]
     if not records:
         diagnostic["code"] = "missing_selected_evidence"
+        if requirement.query_field is not None:
+            diagnostic["query_field"] = requirement.query_field.as_mapping()
         return False, diagnostic
     if requirement.schema is not None and requirement.schema.view == "detail":
         covered = {
