@@ -2,6 +2,30 @@
 
 <!-- version list -->
 
+## v0.97.1 (2026-12-05)
+
+### Bug Fixes
+
+- **chat**: Surface scalar filter types in schema overviews
+  ([`5203b7f`](https://github.com/TimKleindick/general_manager/commit/5203b7f6ff7a929fa7787dae22f326571a3ca419))
+
+### Documentation
+
+- Document bulk measurement imports
+  ([`4f72f31`](https://github.com/TimKleindick/general_manager/commit/4f72f31668d3b9cc09b270c1fbd36981250deed1))
+
+- Document calculation series parameters
+  ([`13100a6`](https://github.com/TimKleindick/general_manager/commit/13100a63c52a7628150f28365fec7dde28136bf8))
+
+- Document durable workflow steps
+  ([`2aa506f`](https://github.com/TimKleindick/general_manager/commit/2aa506fe0afd6e9796f3ac78630398f9efac1d76))
+
+### Testing
+
+- **chat**: Pin the evaluated scalar-schema role prompts
+  ([`38a99c9`](https://github.com/TimKleindick/general_manager/commit/38a99c93218eaee8cbc6fb4a86c8019ed4809e51))
+
+
 ## v0.97.0 (2026-12-04)
 
 ### Features
