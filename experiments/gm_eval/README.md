@@ -119,10 +119,12 @@ The live command requires a fresh report directory. Confirm at the prompt or use
 The latter never opens a sign-in flow. Use an isolated environment with this
 checkout's `src` first, not an installed copy of GeneralManager. It uses Sign in with ChatGPT only, with no Azure or API-key
 fallback and no automatic transport retries. All roles share the explicitly
-chosen 1-16 request limit and the 512 KiB total request-body limit; individual
-request bodies cannot exceed 128 KiB. These are local input and request-count
-limits, not a billing estimate or a hard provider output-token limit.
-A failed attempt counts against the budget. The runner does not launch a
+chosen 1-16 request limit; failed attempts count against it. Request body size
+is measured, not capped by this runner. The console summary and report include
+provider-reported token counts, and the report also breaks usage down by case
+and variant. If usage is missing, the corresponding full total is null and
+the reported subtotal and coverage remain visible. Provider limits still
+apply. The runner does not launch a
 separate judge: the trace is available for scoring but a completed run alone
 does not establish answer quality. `--seed`, `--profile`, and `--scale` are
 offline-only. The offline `parity` command retains its own default sample.

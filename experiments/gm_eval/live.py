@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
 import json
@@ -12,11 +12,10 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from .reporting import aggregate_calls
 from .selection import ValidationError
 
 MAX_REQUESTS = 16
-MAX_INPUT_BYTES = 128 * 1024
-MAX_TOTAL_INPUT_BYTES = 512 * 1024
 
 
 def _rewrite_catalog(body: dict[str, Any]) -> dict[str, Any]:
@@ -75,13 +74,24 @@ class BudgetedTransport:
             raise EvalError("local_eval_request_budget_exhausted")
         body = _rewrite_catalog(payload) if self.compact else payload
         size = len(json.dumps(body, ensure_ascii=False).encode())
-        if size > MAX_INPUT_BYTES or self.input_bytes + size > MAX_TOTAL_INPUT_BYTES:
-            raise EvalError("local_eval_input_budget_exhausted")
         self.attempts += 1
         self.input_bytes += size
         async with aclosing(self.transport.stream(body)) as events:
             async for event in events:
                 yield event
+
+
+def _token_usage(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    totals = aggregate_calls(
+        {"kind": "provider", "usage": call.get("reported_usage")}
+        for result in results
+        for call in result.get("trace", {}).get("provider_calls", [])
+    )
+    return {
+        key: value
+        for key, value in totals.items()
+        if key.endswith("_tokens") or key == "usage_coverage"
+    }
 
 
 def _local_source() -> Path:
@@ -153,6 +163,7 @@ async def _run_cases(
             result["catalog_variant"] = variant
             result["request_body_bytes"] = transport.input_bytes - before_bytes
             result["model_requests"] = transport.attempts - before
+            result["token_usage"] = _token_usage([result])
             report["results"].append(result)
             failures = set(result["failure_flags"])
             if failures:
@@ -249,6 +260,7 @@ def run_local(
             runtime.close()
         report["model_requests"] = 0 if transport is None else transport.attempts
         report["request_body_bytes"] = 0 if transport is None else transport.input_bytes
+        report["token_usage"] = _token_usage(report["results"])
         target = output / "report.json"
         with target.open("x") as stream:
             json.dump(report, stream, indent=2, sort_keys=True, default=str)

@@ -92,6 +92,16 @@ def test_explicit_run_uses_the_saved_plan_and_no_external_launcher(
         assert transport.model == "requested-model"
         assert transport.limit == 6
         report["complete"] = True
+        report["results"] = [
+            {
+                "trace": {
+                    "provider_calls": [
+                        {"reported_usage": {"input_tokens": 15, "output_tokens": 5}},
+                        {"reported_usage": None},
+                    ]
+                }
+            },
+        ]
 
     monkeypatch.setattr(live, "_run_cases", perform)
     path = tmp_path / "out"
@@ -106,7 +116,12 @@ def test_explicit_run_uses_the_saved_plan_and_no_external_launcher(
     )
     data = (path / "report.json").read_text()
     assert "test-sentinel-token" not in data
-    assert json.loads(data)["model_requests"] == 0
+    summary = json.loads(data)
+    assert summary["model_requests"] == 0
+    assert summary["token_usage"]["input_tokens"] is None
+    assert summary["token_usage"]["reported_input_tokens"] == 15
+    assert summary["token_usage"]["reported_output_tokens"] == 5
+    assert summary["token_usage"]["usage_coverage"] == {"reported": 1, "eligible": 2}
     assert events == [
         {"manager_count": 5, "snapshot": "RANK", "variant": "base"},
         ("session", True),
@@ -130,13 +145,6 @@ def test_transport_enforces_one_shared_budget_without_retry():
         for change in ({"model": "another"}, {"store": True}, {"stream": False}):
             with pytest.raises(EvalError, match="outside_local_eval_contract"):
                 _ = [e async for e in transport.stream({**payload, **change})]
-        with pytest.raises(EvalError, match="input_budget"):
-            _ = [
-                e
-                async for e in transport.stream(
-                    {**payload, "input": "a" * live.MAX_INPUT_BYTES}
-                )
-            ]
         with pytest.raises(EvalError, match="test_transport_failure"):
             _ = [e async for e in transport.stream(payload)]
         with pytest.raises(EvalError, match="request_budget_exhausted"):
@@ -145,6 +153,36 @@ def test_transport_enforces_one_shared_budget_without_retry():
     asyncio.run(exercise())
     assert len(calls) == 1
     assert "max_output_tokens" not in calls[0]
+
+
+def test_transport_measures_large_bodies_without_an_input_budget():
+    import json
+
+    calls = []
+
+    class Wire:
+        async def stream(self, payload):
+            calls.append(payload)
+            yield {"type": "response.completed"}
+
+    async def exercise():
+        transport = live.BudgetedTransport(Wire(), "model", 4)
+        payload = {
+            "model": "model",
+            "store": False,
+            "stream": True,
+            "input": "ü" * (90 * 1024),
+        }
+        for _ in range(4):
+            assert [event async for event in transport.stream(payload)]
+        assert transport.input_bytes == 4 * len(
+            json.dumps(payload, ensure_ascii=False).encode()
+        )
+        with pytest.raises(EvalError, match="request_budget_exhausted"):
+            _ = [event async for event in transport.stream(payload)]
+
+    asyncio.run(exercise())
+    assert len(calls) == 4
 
 
 def test_catalog_comparison_rewrites_only_the_planner_catalog_on_wire():
@@ -212,6 +250,10 @@ def test_paired_runs_have_fresh_conversations_equal_allowances_and_alternating_o
     assert report["complete"]
     assert [r["model_requests"] for r in report["results"]] == [2] * 4
     assert [r["request_body_bytes"] for r in report["results"]] == [32] * 4
+    assert all(
+        result["token_usage"]["usage_coverage"] == {"reported": 0, "eligible": 0}
+        for result in report["results"]
+    )
 
 
 def test_noninteractive_consent_never_starts_a_browser_sign_in(tmp_path, monkeypatch):
