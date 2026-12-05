@@ -118,6 +118,7 @@ def test_run_cli_passes_exact_explicit_selection(monkeypatch, tmp_path):
         "output": output,
         "compare_catalog": False,
         "confirm_live": False,
+        "input_token_budget": None,
     }
 
 
