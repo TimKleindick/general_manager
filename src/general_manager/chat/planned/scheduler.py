@@ -1176,6 +1176,8 @@ class _TaskRuntime:
     tool_history: list[Message] = field(default_factory=list)
     action_validation_error: Mapping[str, object] | None = None
     last_tool_round: Mapping[str, object] | None = None
+    seen_read_results: set[bytes] = field(default_factory=set)
+    repeated_read_rounds: int = 0
     selected_evidence_ids: tuple[str, ...] = ()
     selector_question: SelectorQuestion | None = None
 
@@ -1921,7 +1923,7 @@ class _Runner:
         *,
         failure_reason: StableReason | None,
     ) -> None:
-        """Stop diagnosed error cycles, never valid work lacking new evidence."""
+        """Stop diagnosed error cycles after giving corrective feedback."""
         if runtime.status != "running":
             return
         if failure_reason is None:
@@ -2213,6 +2215,7 @@ class _Runner:
             runtime.tool_failure_signature = None
             progress = False
             successful = False
+            new_read_result = False
             failures: list[str] = []
             history_start = len(runtime.tool_history)
             try:
@@ -2240,14 +2243,18 @@ class _Runner:
                             and tool_result.get("status") == "error"
                         )
                     successful = successful or valid_result
+                    # Call IDs are not evidence. Compare both the actual selectors
+                    # (including the intended link) and the serialized result.
+                    observation = json.dumps(
+                        {"call": identity, "result": tool_result},
+                        sort_keys=True,
+                        default=str,
+                    )
+                    signature = hashlib.sha256(observation.encode()).digest()
+                    new_read_result |= signature not in runtime.seen_read_results
+                    runtime.seen_read_results.add(signature)
                     if not valid_result:
-                        failures.append(
-                            json.dumps(
-                                {"call": identity, "result": tool_result},
-                                sort_keys=True,
-                                default=str,
-                            )
-                        )
+                        failures.append(observation)
                     if runtime.status == "blocked":
                         break
             finally:
@@ -2255,10 +2262,20 @@ class _Runner:
                 # the cancelled/blocked task cannot issue another provider request.
                 runtime.group_tool_results(history_start)
             runtime.last_tool_round = {"evidence_or_links_changed": progress}
+            if successful and not (progress or new_read_result):
+                runtime.repeated_read_rounds += 1
+            else:
+                runtime.repeated_read_rounds = 0
+            if runtime.repeated_read_rounds >= 2:
+                # One round can absorb feedback, then retry with a genuinely
+                # different selector or reuse an observation for a new link.
+                await self.set_blocked(runtime, "manager_unresolved")
+                return None
             if progress or successful or runtime.status == "blocked":
                 return None
             runtime.tool_failure_signature = json.dumps(sorted(failures))
             return "manager_unresolved"
+        runtime.repeated_read_rounds = 0
         try:
             runtime.rejected_action = json.dumps(
                 json.loads(result.text), sort_keys=True

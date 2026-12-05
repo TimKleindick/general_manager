@@ -21,7 +21,12 @@ Tool history retains ordered paired calls/results and actionable validation
 feedback. Scheduler-only arguments such as `requirement_id` and category bindings
 remain in that operational history but do not enter backend/cache identities.
 `last_tool_round` reports whether evidence or links changed; it grants no new
-completion authority and imposes no generic no-progress cutoff.
+completion authority. If two consecutive tool rounds return only previously
+observed calls/results without new evidence or links, the scheduler stops with
+`manager_unresolved` rather than asking the model again. The first repeated
+round gives the executor a chance to act on the feedback. Altered filters,
+different pages, changed schema results and new compatible evidence links do
+not trigger this rule. This is not a general round limit.
 
 ## Category lookups and business queries
 

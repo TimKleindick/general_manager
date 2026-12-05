@@ -559,7 +559,7 @@ exception's valid `public_reason`, maps a plain `TimeoutError` to
 | Code | Public message |
 | --- | --- |
 | `invalid_plan` | `I could not prepare a safe plan for that request.` |
-| `manager_unresolved` | `I could not resolve the required application data.` |
+| `manager_unresolved` | `I could not reliably answer that from the available data.` |
 | `dependency_blocked` | `A required part of the request could not be completed.` |
 | `budget_exhausted` | `The request reached its execution limit.` |
 | `deadline_exceeded` | `The request reached its time limit.` |
