@@ -545,6 +545,7 @@ def _project_tool_history(
     *,
     schema_link_feedback: dict[str, dict[str, object]] | None = None,
     category_lookups: dict[str, dict[str, object]] | None = None,
+    compact_completion: bool = False,
 ) -> list[Message]:
     """Reference exact linked evidence or a separately bound unlinked observation."""
     linked = {
@@ -638,6 +639,19 @@ def _project_tool_history(
                     "evidence_id": record.evidence_id,
                     "status": "incompatible_schema_scope",
                 }
+        if compact_completion and record.kind == "schema":
+            # The native call/output pair stays valid. The full schema stays in
+            # the evidence store and original tool history, not this model view.
+            reference = {
+                "schema_reference": record.evidence_id,
+                "definitions_omitted": True,
+            }
+            projected[index] = replace(
+                message,
+                content=json.dumps(reference, separators=(",", ":")),
+                tool_result=reference,
+            )
+            continue
         if identity not in linked:
             if call.name != "get_manager_schema":
                 continue
@@ -774,6 +788,7 @@ def _executor_messages(
     configured_context: str = "",
     conversation_context: Sequence[Message] = (),
     choice_context: ChoiceContext | None = None,
+    compact_completion: bool = False,
 ) -> list[Message]:
     from general_manager.chat.planned.deferred_calculations import (
         VERSION as DEFERRED_VERSION,
@@ -807,7 +822,7 @@ def _executor_messages(
             ),
         )
         for index, item in enumerate(records)
-        if item.kind == "schema"
+        if item.kind == "schema" and not compact_completion
     ) + history_slots(visible_history)
     slots += tuple(
         SchemaSlot(
@@ -825,7 +840,26 @@ def _executor_messages(
         {
             "evidence_id": item.evidence_id,
             "kind": item.kind,
-            "payload": item.payload(),
+            "payload": (
+                {
+                    key: value
+                    for key, value in item.payload().items()
+                    if key
+                    in {
+                        "manager",
+                        "schema_view",
+                        "snapshot",
+                        "schema_complete",
+                    }
+                }
+                if compact_completion and item.kind == "schema"
+                else item.payload()
+            ),
+            **(
+                {"definitions_omitted": True}
+                if compact_completion and item.kind == "schema"
+                else {}
+            ),
             "requirement_ids": [
                 req.requirement_id
                 for req in task.requirements
@@ -837,6 +871,15 @@ def _executor_messages(
     instruction = _executor_instruction(
         deferred=bool(deferred), pending_schemas=bool(pending_schemas)
     )
+    if compact_completion:
+        instruction += (
+            " This pass shows the stored schema scopes and exact requirement links, "
+            "not the already inspected definitions. The schema_reference in tool "
+            "history identifies one such record. Do not infer fields or record values "
+            "from a scope. If the linked evidence supports the entire request, "
+            "complete with its evidence IDs. If more work is needed, the normal "
+            "read tools remain available."
+        )
     reference: dict[str, object] = {
         "original_request": user_text,
         "required_action_schema": executor_action_schema(),
@@ -905,6 +948,7 @@ def _executor_messages(
         tool_history,
         schema_link_feedback=schema_link_feedback,
         category_lookups=category_lookups,
+        compact_completion=compact_completion,
     )
     if schema_link_feedback:
         reference["schema_link_feedback"] = list(schema_link_feedback.values())
@@ -1184,6 +1228,7 @@ class _TaskRuntime:
     seen_read_results: set[bytes] = field(default_factory=set)
     repeated_read_rounds: int = 0
     selected_evidence_ids: tuple[str, ...] = ()
+    compact_completion_attempted: bool = False
     selector_question: SelectorQuestion | None = None
 
     def remember_tool_result(self, call: ToolCallEvent, result: object) -> None:
@@ -2115,6 +2160,65 @@ class _Runner:
             return False
         return True
 
+    def _can_show_compact_completion(self, runtime: _TaskRuntime) -> bool:
+        """Only shorten one review of a fully covered, single-record lookup."""
+        task = runtime.task
+        if (
+            runtime.compact_completion_attempted
+            or runtime.action_validation_error is not None
+            or runtime.child_count
+            or task.parent_id is not None
+            or task.depends_on
+            or self.prepared.choice_context is not None
+        ):
+            return False
+        reads = [
+            requirement
+            for requirement in task.requirements
+            if requirement.kind == "query"
+        ]
+        if len(reads) != 1:
+            return False
+        linked = self.evidence.for_requirement(task.task_id, reads[0])
+        if len(linked) != 1:
+            return False
+        payload = linked[0].payload()
+        if (
+            not isinstance(payload, dict)
+            or payload.get("complete") is not True
+            or payload.get("has_more") is not False
+            or type(payload.get("total_count")) is not int
+            or payload["total_count"] != 1
+            or not isinstance(payload.get("data"), list)
+            or len(payload["data"]) != 1
+            or not isinstance(payload["data"][0], dict)
+            or not payload["data"][0]
+        ):
+            return False
+        # Exact native overview bindings retain scope and link IDs in the
+        # compact view. Open/detail/full schema work must still see definitions.
+        if not self.requirements_satisfied(runtime) or any(
+            requirement.kind not in {"query", "path"}
+            and (
+                requirement.kind != "schema"
+                or requirement.schema is None
+                or requirement.schema.view != "overview"
+            )
+            for requirement in task.requirements
+        ):
+            return False
+        schemas = [
+            record
+            for record in self.evidence.for_task(task.task_id)
+            if record.kind == "schema"
+        ]
+        return bool(schemas) and all(
+            isinstance(record.payload(), dict)
+            and record.payload().get("schema_view") == "overview"
+            and self.evidence.schema_current(record)
+            for record in schemas
+        )
+
     async def _execute_one_pass(
         self,
         runtime: _TaskRuntime,
@@ -2157,6 +2261,9 @@ class _Runner:
             provider = build_profile_provider(
                 profile_for_role(self.prepared.settings, runtime.role)
             )
+            compact_completion = self._can_show_compact_completion(runtime)
+            if compact_completion:
+                runtime.compact_completion_attempted = True
             messages = _executor_messages(
                 self.prepared.user_text,
                 runtime.task,
@@ -2169,6 +2276,7 @@ class _Runner:
                 configured_context=self.prepared.configured_context,
                 conversation_context=self.messages,
                 choice_context=self.prepared.choice_context,
+                compact_completion=compact_completion,
             )
             reference = next(
                 json.loads(message.content.removeprefix("REFERENCE_DATA="))
@@ -2323,6 +2431,10 @@ class _Runner:
         if action is None:
             return "provider_failed"
         kind = action["action"]
+        if compact_completion and kind == "block":
+            # A shortened view alone must not make an otherwise available read
+            # look obstructed. Let the next pass confirm with full definitions.
+            return None
         if kind == "clarify_selector":
             try:
                 if self.prepared.choice_context is not None:

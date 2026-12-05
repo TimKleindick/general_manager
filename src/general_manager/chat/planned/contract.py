@@ -265,6 +265,14 @@ PLAN_SCHEMA: dict[str, object] = {
                                 "kind": {"enum": list(get_args(RequirementKind))},
                                 "description": dict(_TEXT),
                                 "schema": SCHEMA_BINDING_SCHEMA,
+                                "operational_schema": {
+                                    "type": "boolean",
+                                    "description": "On a schema requirement, set true when the schema "
+                                    "is only needed to execute a factual record query in the same task "
+                                    "and that task has only schema and query requirements. Leave absent "
+                                    "or false for requested schema, catalog, field or filter information, "
+                                    "definitions, or any unclear scope. This does not waive evidence.",
+                                },
                                 "query_field": QUERY_FIELD_BINDING_SCHEMA,
                                 "binding": {
                                     "anyOf": [
@@ -297,7 +305,14 @@ PLAN_SCHEMA: dict[str, object] = {
                                 },
                                 {
                                     "if": {"properties": {"kind": {"const": "schema"}}},
-                                    "else": {"not": {"required": ["schema"]}},
+                                    "else": {
+                                        "not": {
+                                            "anyOf": [
+                                                {"required": ["schema"]},
+                                                {"required": ["operational_schema"]},
+                                            ]
+                                        }
+                                    },
                                 },
                                 {
                                     "if": {"properties": {"kind": {"const": "query"}}},

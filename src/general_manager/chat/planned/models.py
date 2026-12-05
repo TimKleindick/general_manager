@@ -481,6 +481,7 @@ class EvidenceRequirement:
     binding_required: bool = False
     schema: SchemaBinding | None = None
     query_field: QueryFieldBinding | None = None
+    operational_schema: bool = False
 
 
 @dataclass(frozen=True)

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from copy import deepcopy
+from hashlib import sha256
 import json
 from typing import Any, NoReturn
 
@@ -15,8 +16,13 @@ from general_manager.chat.planned.config import (
     build_profile_provider,
     profile_for_role,
 )
-from general_manager.chat.planned.evidence import EvidenceRecord, EvidenceStore
+from general_manager.chat.planned.evidence import (
+    EvidenceRecord,
+    EvidenceStore,
+    _schema_metadata,
+)
 from general_manager.chat.planned.models import PlannedTask
+from general_manager.chat.planned.planner_context import project_planner_history
 from general_manager.chat.planned.contract import (
     CALENDAR_SCOPE_RULE,
     CLARIFICATION_CHOICE_RULE,
@@ -149,6 +155,11 @@ def _task_context_data(
                         "kind": requirement.kind,
                         "description": requirement.description,
                         "operation": requirement.operation,
+                        **(
+                            {"operational_schema": True}
+                            if requirement.operational_schema
+                            else {}
+                        ),
                         **(
                             {"query_field": requirement.query_field.as_mapping()}
                             if requirement.query_field is not None
@@ -380,7 +391,108 @@ def _eligible_records(
     return tuple(record for record in records if record.task_id in task_ids)
 
 
-def _evidence_data(records: tuple[EvidenceRecord, ...]) -> list[dict[str, object]]:
+def _operational_schema_receipt(record: EvidenceRecord) -> dict[str, object] | None:
+    payload = record.payload()
+    metadata = ("manager", "schema_view", "snapshot")
+    if (
+        not isinstance(payload, Mapping)
+        or not _schema_metadata(payload)
+        or type(payload.get("contract_version")) is not int
+        or payload["contract_version"] != 2
+        or payload.get("status") == "error"
+        or "error" in payload
+        or record.provenance.get("tool") != "get_manager_schema"
+        or any(record.provenance.get(name) != payload[name] for name in metadata)
+    ):
+        return None
+    return {
+        "omitted_for_fact_synthesis": True,
+        **{name: payload[name] for name in metadata},
+        "payload_sha256": sha256(record.payload_json.encode()).hexdigest(),
+    }
+
+
+def _operational_schema_receipts(
+    records: tuple[EvidenceRecord, ...],
+    coverage: object,
+    contexts: Sequence[SynthesisTaskContext],
+    choice_context: ChoiceContext | None,
+) -> dict[str, dict[str, object]]:
+    """Project only a complete factual answer with explicitly operational schema links."""
+    if (
+        not contexts
+        or not isinstance(coverage, Mapping)
+        or coverage.get("resolved") != len(contexts)
+        or coverage.get("total") != len(contexts)
+        or coverage.get("unresolved") not in ([], ())
+        or not any(
+            requirement.operational_schema
+            for context in contexts
+            for requirement in context.task.requirements
+        )
+    ):
+        return {}
+    if choice_context is not None:
+        choices = choice_context.as_mapping()
+        if choices.get("definition_bindings") or choices.get("clarification_requests"):
+            return {}
+    by_id = {record.evidence_id: record for record in records}
+    if len(by_id) != len(records):
+        return {}
+    receipts: dict[str, dict[str, object]] = {}
+    admitted: set[str] = set()
+    for context in contexts:
+        task = context.task
+        if not any(requirement.kind == "query" for requirement in task.requirements):
+            return {}
+        links = dict(context.requirement_evidence)
+        if set(links) != {
+            requirement.requirement_id for requirement in task.requirements
+        }:
+            return {}
+        for requirement in task.requirements:
+            evidence_ids = links[requirement.requirement_id]
+            if not evidence_ids or (
+                requirement.kind != "query"
+                and (requirement.kind != "schema" or not requirement.operational_schema)
+            ):
+                return {}
+            for evidence_id in evidence_ids:
+                record = by_id.get(evidence_id)
+                if (
+                    record is None
+                    or record.task_id != task.task_id
+                    or record.kind != requirement.kind
+                ):
+                    return {}
+                if evidence_id in admitted:
+                    continue
+                if record.kind == "schema":
+                    receipt = _operational_schema_receipt(record)
+                    if receipt is None:
+                        return {}
+                    receipts[evidence_id] = receipt
+                else:
+                    payload = record.payload()
+                    rows = payload.get("data") if isinstance(payload, Mapping) else None
+                    if (
+                        not isinstance(rows, list)
+                        or not rows
+                        or not all(isinstance(row, Mapping) and row for row in rows)
+                        or payload.get("complete") is not True
+                        or payload.get("status") == "error"
+                        or "error" in payload
+                    ):
+                        return {}
+                admitted.add(evidence_id)
+    return receipts if admitted == set(by_id) else {}
+
+
+def _evidence_data(
+    records: tuple[EvidenceRecord, ...],
+    operational_schemas: Mapping[str, dict[str, object]] | None = None,
+) -> list[dict[str, object]]:
+    operational_schemas = operational_schemas or {}
     return [
         {
             "evidence_id": record.evidence_id,
@@ -388,7 +500,11 @@ def _evidence_data(records: tuple[EvidenceRecord, ...]) -> list[dict[str, object
             "kind": record.kind,
             "call_identity": record.call_identity,
             "provenance": dict(record.provenance),
-            "payload": record.payload(),
+            "payload": (
+                operational_schemas[record.evidence_id]
+                if record.evidence_id in operational_schemas
+                else record.payload()
+            ),
         }
         for record in records
     ]
@@ -441,6 +557,13 @@ def _messages(
         for message in conversation_context
         if message.role in {"user", "assistant"}
     ]
+    operational_schemas = _operational_schema_receipts(
+        records, coverage, task_context, choice_context
+    )
+    if operational_schemas:
+        # Use the same attested, provenance-preserving historical pointers as
+        # planning. Ordinary user and assistant history remains unchanged.
+        visible_history = project_planner_history(visible_history)
     slots = tuple(
         SchemaSlot(
             ("resolved_evidence", index, "payload"),
@@ -456,7 +579,7 @@ def _messages(
             ),
         )
         for index, record in enumerate(records)
-        if record.kind == "schema"
+        if record.kind == "schema" and record.evidence_id not in operational_schemas
     ) + history_slots(visible_history)
     schema = (
         response_schema
@@ -465,7 +588,7 @@ def _messages(
     )
     reference: dict[str, object] = {
         "original_request": user_text,
-        "resolved_evidence": _evidence_data(records),
+        "resolved_evidence": _evidence_data(records, operational_schemas),
         "conversation_context": [
             {"role": message.role, "content": message.content}
             for message in visible_history

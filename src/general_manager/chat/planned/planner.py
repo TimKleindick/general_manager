@@ -50,6 +50,7 @@ from general_manager.chat.planned.provider_calls import (
 )
 from general_manager.chat.planned.validation import PlanValidationError, validate_plan
 from general_manager.chat.providers.base import Message, TokenUsage
+from general_manager.chat.schema_index import select_planner_catalog
 from general_manager.chat.settings import get_chat_settings
 
 
@@ -451,6 +452,11 @@ async def plan_request(
     if configured_context and not requested_write:
         choice_messages = with_user_source(choice_messages, user_text)
         messages = choice_messages
+    planned_catalog = (
+        catalog_summary
+        if requested_write
+        else select_planner_catalog(user_text, catalog_summary)
+    )
     attempts = (("planner", False), ("planner", True), ("fallback", False))
     total_usage = TokenUsage()
     attempt_usages: list[TokenUsage] = []
@@ -495,7 +501,7 @@ async def plan_request(
                 messages,
                 settings,
                 budget,
-                catalog_summary,
+                catalog_summary if role == "fallback" else planned_catalog,
                 correction=correction,
                 rejection=rejection,
                 configured_context=configured_context,

@@ -43,6 +43,29 @@ A valid mutation intent leaves this read flow and enters the existing mutation
 continuation. Authentication, mutation allow-listing and configured confirmation
 still apply; read task completion cannot authorize a write.
 
+## Context sizing
+
+For a clearly scoped native read, the planner can start from a deterministic
+subset of exposed manager names. This is a discovery hint, not an access rule
+or a complete list of available managers. Broad, unknown or ambiguous requests
+keep the full summary; the existing planner fallback also sees the full
+summary. The executor can still discover managers, relationships and fields
+from the live schema before querying.
+
+For a fully covered, single-record lookup, the executor may offer one
+completion pass with the verified facts and exact scope references instead of
+the expanded overview definitions. The original evidence and its validation
+are unchanged. If this pass needs further work, the full execution context is
+available on the next pass.
+
+The planner can mark a schema requirement as `operational_schema: true` only
+when it is needed to retrieve the requested facts, not to answer a question
+about the schema itself. In a fully covered factual response, synthesis can
+receive those schemas as scope and provenance receipts instead of full
+definitions. If the role is not declared or the answer depends on schema
+content, synthesis retains the definitions. Neither reduction changes the
+query permissions or evidence admissibility.
+
 ## Responsibilities and trust boundaries
 
 | Layer | Responsibility |

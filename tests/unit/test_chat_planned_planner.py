@@ -500,3 +500,124 @@ def test_provider_failure_does_not_invent_rejected_output_or_expose_diagnostics(
     messages = complete.call_args_list[1].args[1]
     assert "previous_rejection" not in _reference(messages)
     assert all(private not in message.content for message in messages)
+
+
+def _large_discovery_catalog() -> dict[str, object]:
+    names = (
+        "Project",
+        "Customer",
+        "SalesLead",
+        "SourceManager",
+        "CatalogRival",
+        *(f"UnrelatedResource{index}" for index in range(388)),
+    )
+    return {
+        "contract_version": 2,
+        "catalog": {
+            "SourceManager": {
+                "domain": "business",
+                "aliases": ["research source"],
+                "use_when": "Use this for research sources.",
+                "distinguish_from": ["CatalogRival", "HiddenManager"],
+            },
+            "HiddenManager": {
+                "domain": "internal",
+                "aliases": ["hidden"],
+                "use_when": "Hidden.",
+                "distinguish_from": [],
+            },
+        },
+        "schema": {
+            name: {"type": f"{name}Type", "roots": [f"{name}List"]} for name in names
+        },
+    }
+
+
+def _capture_discovery(question: str, catalog: dict[str, object]) -> list[object]:
+    _PlannerProvider.calls.clear()
+    asyncio.run(plan_request(question, [], _settings(), RoundBudget(()), catalog))
+    return [
+        _reference(turn)["catalog_and_schema_summary"]
+        for turn in _PlannerProvider.calls
+    ]
+
+
+def test_planner_sends_a_deterministic_question_scoped_catalog() -> None:
+    catalog = _large_discovery_catalog()
+    _PlannerProvider.responses = [json.dumps(_plan())]
+    discovery = _capture_discovery(
+        "Zu welchem Kunden gehört das Projekt X20?", catalog
+    )[0]
+    assert isinstance(discovery, dict)
+    assert list(discovery["schema"]) == ["Customer", "Project"]
+    assert discovery["scope"] == "question_relevant_subset"
+    assert discovery["omitted_manager_count"] == 391
+    assert len(json.dumps(discovery)) < len(json.dumps(catalog)) // 20
+    assert len(catalog["schema"]) == 393
+
+
+def test_planner_keeps_referenced_related_managers_and_catalog_distinctions() -> None:
+    catalog = _large_discovery_catalog()
+    _PlannerProvider.responses = [json.dumps(_plan())]
+    with patch(
+        "general_manager.chat.schema_index._compiled_index_view",
+        return_value={
+            "SourceManager": {
+                "relations": (
+                    {"name": "origin", "target": "SalesLead"},
+                    {"name": "origin", "target": "HiddenManager"},
+                )
+            }
+        },
+    ):
+        discovery = _capture_discovery(
+            "What is the origin of the research source?", catalog
+        )[0]
+    assert isinstance(discovery, dict)
+    assert set(discovery["schema"]) == {"CatalogRival", "SalesLead", "SourceManager"}
+    assert set(discovery["catalog"]) == {"SourceManager"}
+    assert discovery["catalog"]["SourceManager"]["distinguish_from"] == ["CatalogRival"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is the upcoming renewal?",
+        "Which schema exposes Projects?",
+        "Show Customer accounts; list any recently modified records.",
+        "Show me the Project and compute forecasted costs from all available data.",
+        "Update Project X20.",
+    ],
+)
+def test_planner_preserves_full_discovery_for_unscoped_requests(question: str) -> None:
+    catalog = _large_discovery_catalog()
+    output = (
+        {"intent": "mutation", "tasks": []}
+        if question.startswith("Update")
+        else _plan()
+    )
+    _PlannerProvider.responses = [json.dumps(output)]
+    assert _capture_discovery(question, catalog) == [catalog]
+
+
+def test_planner_keeps_catalog_full_for_ambiguous_aliases() -> None:
+    catalog = _large_discovery_catalog()
+    entries = catalog["catalog"]
+    assert isinstance(entries, dict)
+    entries["CatalogRival"] = {
+        "domain": "business",
+        "aliases": ["research source"],
+        "use_when": "Use this for rival sources.",
+        "distinguish_from": [],
+    }
+    _PlannerProvider.responses = [json.dumps(_plan())]
+    assert _capture_discovery("Where is the research source?", catalog) == [catalog]
+
+
+def test_planner_widens_existing_last_attempt_without_adding_rounds() -> None:
+    catalog = _large_discovery_catalog()
+    _PlannerProvider.responses = ["not json", "still not json", json.dumps(_plan())]
+    first, correction, fallback = _capture_discovery("Show project X20.", catalog)
+    assert first == correction
+    assert first != catalog
+    assert fallback == catalog

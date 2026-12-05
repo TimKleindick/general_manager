@@ -229,6 +229,14 @@ def _validate_requirement_record(
             path=f"{path}.query_field",
             expected="a QueryFieldBinding on kind query",
         )
+    if not isinstance(value.operational_schema, bool) or (
+        value.operational_schema and value.kind != "schema"
+    ):
+        _invalid(
+            "Operational use is an annotation on a schema requirement only.",
+            path=f"{path}.operational_schema",
+            expected="a boolean on kind schema",
+        )
     return value
 
 
@@ -258,8 +266,15 @@ def _validate_task_record(value: object, path: str = "$") -> PlannedTask:
         )
         for index, item in enumerate(value.requirements)
     )
+    kinds = {requirement.kind for requirement in requirements}
     earlier: dict[str, EvidenceRequirement] = {}
     for index, requirement in enumerate(requirements):
+        if requirement.operational_schema and kinds != {"schema", "query"}:
+            _invalid(
+                "Operational schema does not change schema or calculation work.",
+                path=f"{path}.requirements[{index}].operational_schema",
+                expected="true only for a factual task with schema and query requirements",
+            )
         binding = requirement.binding
         if binding is not None:
             sources = [earlier.get(source) for source in binding.source_requirement_ids]
@@ -378,8 +393,8 @@ def _parse_requirement(
     keys = _REQUIREMENT_KEYS
     if kind == "calculation":
         keys |= {"binding"}
-    elif kind == "schema" and "schema" in mapping:
-        keys |= {"schema"}
+    elif kind == "schema":
+        keys |= mapping.keys() & {"schema", "operational_schema"}
     elif kind == "query" and "query_field" in mapping:
         keys |= {"query_field"}
     _exact_keys(mapping, keys, path)
@@ -429,6 +444,7 @@ def _parse_requirement(
         binding_required=mapping.get("kind") == "calculation",
         schema=schema,
         query_field=query_field,
+        operational_schema=cast(bool, mapping.get("operational_schema", False)),
     )
     return _validate_requirement_record(parsed, seen_requirement_ids, path)
 
