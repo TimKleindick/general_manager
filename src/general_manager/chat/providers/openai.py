@@ -23,6 +23,7 @@ from general_manager.chat.providers._shared import (
     get_attr,
 )
 from general_manager.chat.providers.base import BaseLLMProvider
+from general_manager.chat.providers.prompt_cache import prompt_cache_routing_key
 from general_manager.chat.settings import get_chat_settings
 
 
@@ -147,24 +148,32 @@ class OpenAIProvider(BaseLLMProvider):
                     "strict": False,
                 },
             }
+        wire_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.input_schema,
+                },
+            }
+            for tool in tools
+        ]
         client = self._build_async_client(config)
+        # Custom OpenAI-compatible servers do not necessarily accept this
+        # parameter. Check the effective SDK host, including environment defaults.
+        if getattr(getattr(client, "base_url", None), "host", None) == "api.openai.com":
+            cache_key = prompt_cache_routing_key(messages, wire_tools)
+            if cache_key is not None:
+                # The SDK supports extra_body even on versions predating this field.
+                response_options["extra_body"] = {"prompt_cache_key": cache_key}
         async with closing_async_resource(client):
             stream = await client.chat.completions.create(
                 model=config["model"],
                 stream=True,
                 stream_options={"include_usage": True},
                 messages=self._build_messages(messages),
-                tools=[
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": tool.name,
-                            "description": tool.description,
-                            "parameters": tool.input_schema,
-                        },
-                    }
-                    for tool in tools
-                ],
+                tools=wire_tools,
                 **response_options,
             )
             usage = TokenUsage()

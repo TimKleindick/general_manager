@@ -147,3 +147,18 @@ on partial coverage, provider failures and deadline expiry. The continuing
 architectural decisions are recorded in [ADR 0008](../adr/0008-llm-chat-endpoint.md),
 [ADR 0010](../adr/0010-planned-chat-evidence.md) and
 [ADR 0011](../adr/0011-chat-schema-contracts.md).
+
+## Prompt-cache routing
+
+Providers that accept an explicit cache routing key may use
+`general_manager.chat.providers.prompt_cache.prompt_cache_routing_key`.
+It combines the initial instruction messages and the adapter's ordered tool
+definitions. It does not include user messages, business records, or tool
+outputs. The built-in OpenAI provider sends it only to the official endpoint;
+custom OpenAI-compatible endpoints retain the existing request shape. An
+adapter can forward the key without moving its deployment or authentication
+configuration into GeneralManager.
+
+The key is only a routing hint. A provider identifies reusable exact token
+prefixes and can still report a miss. It does not cache answers or grant schema
+freshness or permissions.
