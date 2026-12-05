@@ -309,6 +309,45 @@ def _child(program, *, timeout=90):
     return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
+def _siwc_reference_replay_factory(transport):
+    """Provide verified logical reference data without changing the wire request."""
+    from experiments.gm_eval.profiles import siwc_factory
+    from general_manager.chat.planned.schema_projection import logical_messages
+    from general_manager.chat.providers._shared import closing_async_resource
+
+    base = siwc_factory(transport)
+    prefixes = ("REFERENCE_DATA=", "RESOLVED_REFERENCE_DATA=")
+
+    def reference_content(messages):
+        return next(
+            message.content
+            for message in reversed(messages)
+            if message.role == "user" and message.content.startswith(prefixes)
+        )
+
+    def factory(config):
+        provider = base(config)
+
+        class LogicalReplayProvider:
+            def __getattr__(self, name):
+                return getattr(provider, name)
+
+            async def complete(self, messages, tools):
+                transport.wire_reference = reference_content(messages)
+                content = reference_content(logical_messages(messages))
+                transport.reference = json.loads(content.split("=", 1)[1])
+                async with closing_async_resource(
+                    provider.complete(messages, tools)
+                ) as events:
+                    async for event in events:
+                        yield event
+
+        return LogicalReplayProvider()
+
+    factory.offline_only = True
+    return factory
+
+
 @pytest.mark.parametrize("guard_seconds", [90, 100])
 def test_child_timeout_reports_only_phase_markers_and_preserves_guard(
     monkeypatch, capsys, guard_seconds
@@ -593,8 +632,9 @@ import asyncio,json
 from experiments.gm_eval.runtime import bootstrap
 runtime=bootstrap(manager_count=5)
 from experiments.gm_eval.harness import run_case
-from experiments.gm_eval.profiles import make_profile,siwc_factory
+from experiments.gm_eval.profiles import make_profile
 from experiments.gm_eval.execution.scripted import contextual_probe_plan
+from tests.experiments.test_gm_eval_harness import _siwc_reference_replay_factory
 case={"id":"siwc-child-repair","turns":["List active customers","List them again"]}
 requirement={"requirement_id":"rows","kind":"query","description":"Read all active Customer rows with code, name and active.","operation":None}
 def task(task_id,depends_on):
@@ -605,7 +645,9 @@ class Replay:
   self.observations=[]
  async def stream(self,body):
   assert body["reasoning"]=={"effort":"medium"}
-  reference=json.loads(next(item["content"] for item in reversed(body["input"]) if item.get("role")=="user" and isinstance(item.get("content"),str) and item["content"].startswith(("REFERENCE_DATA=","RESOLVED_REFERENCE_DATA="))).split("=",1)[1])
+  wire=next(item["content"] for item in reversed(body["input"]) if item.get("role")=="user" and isinstance(item.get("content"),str) and item["content"].startswith(("REFERENCE_DATA=","RESOLVED_REFERENCE_DATA=")))
+  assert wire==self.wire_reference
+  reference=self.reference
   if "catalog_and_schema_summary" in reference:
    reply={"intent":"read","tasks":[task("root",[])]}
    from experiments.gm_eval.execution.scripted import contextual_probe_plan
@@ -652,8 +694,7 @@ async def run():
  reports=[]
  for route in ("scheduler","consumer"):
   transport=Replay()
-  factory=siwc_factory(transport)
-  factory.offline_only=True
+  factory=_siwc_reference_replay_factory(transport)
   report=await run_case(runtime,case,make_profile("strong-only"),factory,route=route)
   reports.append({"status":report["status"],"performance":report["model_performance_measured"],"observations":transport.observations,"turns":[{"terminal":turn["terminal"]["type"],"tools":[item["name"] for item in turn["tool_results"]],"persistence":turn["persistence_verified"]} for turn in report["turns"]]})
  return reports
@@ -697,8 +738,9 @@ import asyncio,json
 from experiments.gm_eval.runtime import bootstrap
 runtime=bootstrap(manager_count=5)
 from experiments.gm_eval.harness import run_case
-from experiments.gm_eval.profiles import make_profile,siwc_factory
+from experiments.gm_eval.profiles import make_profile
 from experiments.gm_eval.execution.scripted import contextual_probe_plan
+from tests.experiments.test_gm_eval_harness import _siwc_reference_replay_factory
 case={"id":"siwc-tool-batch","turns":["List active and inactive customers","List both groups again"]}
 class Replay:
  def __init__(self):
@@ -751,18 +793,7 @@ async def run():
  reports=[]
  for route in ("scheduler","consumer"):
   transport=Replay()
-  base=siwc_factory(transport)
-  def factory(config):
-   provider=base(config)
-   class DecodedReplay:
-    async def complete(self,messages,tools):
-     from general_manager.chat.planned.schema_projection import logical_messages
-     prefix=('REFERENCE_DATA=','RESOLVED_REFERENCE_DATA=')
-     transport.wire_reference=next(m.content for m in reversed(messages) if m.role=='user' and m.content.startswith(prefix))
-     transport.reference=json.loads(next(m.content for m in reversed(logical_messages(messages)) if m.role=='user' and m.content.startswith(prefix)).split('=',1)[1])
-     async for event in provider.complete(messages,tools):yield event
-   return DecodedReplay()
-  factory.offline_only=True
+  factory=_siwc_reference_replay_factory(transport)
   report=await run_case(runtime,case,make_profile("strong-only"),factory,route=route)
   reports.append({"status":report["status"],"performance":report["model_performance_measured"],"requests":transport.requests,"observations":transport.observations,"turns":[{"terminal":turn["terminal"]["type"],"tools":[item["name"] for item in turn["tool_results"]],"persistence":turn["persistence_verified"],"answer":turn["answer"]} for turn in report["turns"]]})
  return reports
