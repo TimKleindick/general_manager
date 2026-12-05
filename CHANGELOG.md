@@ -2,6 +2,30 @@
 
 <!-- version list -->
 
+## v0.98.0 (2026-12-05)
+
+### Bug Fixes
+
+- **chat**: Honor native read selectors and restored schema freshness
+  ([`61e48e3`](https://github.com/TimKleindick/general_manager/commit/61e48e3e63bcdfd5183b7d60155189fdd137f322))
+
+- **chat**: Stop repeated reads without new evidence
+  ([`07fc6d3`](https://github.com/TimKleindick/general_manager/commit/07fc6d33bb93b6783eadd8642d15f67bb7ae1cd7))
+
+- **chat**: Verify native ordering and child evidence compatibility
+  ([`b073862`](https://github.com/TimKleindick/general_manager/commit/b073862e4193e3eb6907ff7a362c3e7fc1b00b3f))
+
+### Features
+
+- **chat**: Require declared query fields and ordering for evidence
+  ([`f98be34`](https://github.com/TimKleindick/general_manager/commit/f98be34c16e1233ae3753394f3565a6d60d79cec))
+
+### Testing
+
+- **chat**: Decode compact references in SIWC replay
+  ([`91ddb07`](https://github.com/TimKleindick/general_manager/commit/91ddb07a5caa4cfc86135176ce5e0e585ca23ea2))
+
+
 ## v0.97.1 (2026-12-05)
 
 ### Bug Fixes
