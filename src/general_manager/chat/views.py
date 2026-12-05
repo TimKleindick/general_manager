@@ -161,6 +161,7 @@ async def _build_messages(
     provider: Any,
     *,
     allow_summarization: bool = True,
+    include_legacy_prompt: bool = True,
     scope: dict[str, Any] | None = None,
     turn_state: TurnState | None = None,
 ) -> list[Message]:
@@ -173,6 +174,7 @@ async def _build_messages(
         conversation,
         provider,
         allow_summarization=allow_summarization,
+        include_legacy_prompt=include_legacy_prompt,
         scope=scope,
         summarize=summarize,
         turn_state=turn_state,
@@ -703,6 +705,7 @@ async def _prepare_message_request(
         conversation,
         None,
         allow_summarization=False,
+        include_legacy_prompt=False,
         scope=scope,
         turn_state=turn_state,
     )
