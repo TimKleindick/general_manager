@@ -561,9 +561,13 @@ def _messages(
         records, coverage, task_context, choice_context
     )
     if operational_schemas:
-        # Use the same attested, provenance-preserving historical pointers as
-        # planning. Ordinary user and assistant history remains unchanged.
-        visible_history = project_planner_history(visible_history)
+        try:
+            projected_history = project_planner_history(visible_history)
+        except ValueError:
+            # Some legacy records cannot attest a reload pointer. Keep their
+            # original history and still apply the normal slot validation below.
+            projected_history = visible_history
+        visible_history = projected_history
     slots = tuple(
         SchemaSlot(
             ("resolved_evidence", index, "payload"),

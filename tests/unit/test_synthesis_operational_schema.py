@@ -235,3 +235,36 @@ def test_synthesis_fallback_keeps_the_same_grounding_ids_and_compact_reference()
     )
     assert result.evidence_ids == ("observed-query",)
     assert result.answer == "Part 5"
+
+
+def test_legacy_history_without_a_verified_reload_pointer_keeps_its_original_scope():
+    records, context, coverage = fixture()
+    original = history(
+        records[0].payload(), args={"manager": "OtherPart", "view": "overview"}
+    )
+    result = synthesis._messages(
+        "Read that Part",
+        records,
+        coverage,
+        conversation_context=[original],
+        task_context=(context,),
+    )
+    ref = _reference(result[-1])
+    assert ref["conversation_context"] == [
+        {"role": "assistant", "content": original.content}
+    ]
+    assert ref["resolved_evidence"][0]["payload"]["omitted_for_fact_synthesis"] is True
+
+
+def test_offering_history_projection_does_not_bypass_the_original_role_hash_check():
+    records, context, coverage = fixture()
+    original = history(records[0].payload())
+    damaged = replace(original, content=original.content + " ")
+    with pytest.raises(ValueError, match="invalid_schema_projection"):
+        synthesis._messages(
+            "Read that Part",
+            records,
+            coverage,
+            conversation_context=[damaged],
+            task_context=(context,),
+        )
