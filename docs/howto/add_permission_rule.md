@@ -146,3 +146,13 @@ message `Permission denied.` with code `PERMISSION_DENIED`. A structured Django
 
 Display deliberately public error messages. Use an internal error's opaque
 `errorId` for support correlation and server audit logs for internal details.
+
+## Deny an operation
+
+To prevent ordinary users from deleting projects, replace the policy's delete
+list with `__delete__ = ["denyAll"]`, restart the application, and check a
+delete attempt with a non-superuser. Remove other alternatives from that list:
+any alternative that allows access can still grant the operation. Superusers
+bypass permission evaluation. The [recipe](../examples/permission_cookbook.md#deny-an-operation)
+shows an explicit check, and the [reference](../api/permission.md#registry-and-reusable-checks)
+describes the rule and read-filter behavior.

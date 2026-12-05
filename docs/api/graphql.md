@@ -958,6 +958,8 @@ Global search always uses page 1 and size 10 defaults and exposes the same
 bounded search mode, `total` remains the existing lower bound while `pageInfo`
 uses null totals until the authorized total is exact.
 
+## Custom mutations
+
 ::: general_manager.api.mutation.graph_ql_mutation
 
 `graph_ql_mutation` registers a synchronous function as a Graphene mutation at
@@ -1019,9 +1021,14 @@ function.
 
 `atomic=True` opts the authorized custom resolver into one Django transaction.
 It defaults to `False`. `using=...` selects a fixed database alias for the
-transaction and requires `atomic=True`. See
+transaction and requires `atomic=True`. Supplying `using` without `atomic=True`
+raises `ValueError` when the decorator is called; an `UploadToken` argument,
+including inside a list or optional annotation, raises `TypeError` during
+registration. The transaction covers the resolver and initial payload assembly;
+normalization, permission checks, later payload field resolution, and direct
+Python calls are outside it. This option was added in 0.96.0. See
 [grouping related writes](../concepts/graphql/custom_mutations.md#group-related-writes-in-one-transaction)
-for the transaction boundary, direct calls, and upload restrictions.
+and the [recipe](../examples/graphql_queries.md#atomically-update-two-projects).
 
 At that boundary, explicit `GraphQLError` instances are preserved;
 `ValidationError` and `PublicGraphQLError` retain their intended public

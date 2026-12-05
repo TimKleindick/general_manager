@@ -356,6 +356,7 @@ Built-in registry names:
 | Name | Config | Instance check | Query filter |
 | --- | --- | --- | --- |
 | `public` | none | Allows every user, including anonymous and inactive users. | `ALLOW_ALL` |
+| `denyAll` | none | Denies every user evaluated by the rule. | `DENY_ALL` |
 | `matches` | `<field>:<value>` | Allows when `str(getattr(instance, field)) == value`. | `{"filter": {field: value}}`; `DENY_ALL` when fewer than two configuration values are supplied. |
 | `isAdmin` | none | Allows Django staff users, including superusers. | `ALLOW_ALL` for staff; otherwise `DENY_ALL` |
 | `isSelf` | none | Allows when `instance.creator == user`. | `{"filter": {"creator_id": user.id}}`; `DENY_ALL` when the user has no id. |
@@ -365,6 +366,11 @@ Built-in registry names:
 | `inGroup` | `<group name>` | Allows users in the named Django group. | `ALLOW_ALL` when in the group; otherwise `DENY_ALL` |
 | `relatedUserField` | `<field>` | Allows when `getattr(instance, field) == user`. | `{"filter": {f"{field}_id": user.id}}`; `DENY_ALL` when configuration is missing or the user has no id. |
 | `manyToManyContainsUser` | `<field>` | Allows when the related manager contains the user. | `{"filter": {f"{field}__id": user.id}}`; `DENY_ALL` when configuration is missing or the user has no id. |
+
+`denyAll` was added in 0.97.0. It is an ordinary expression, not a veto:
+permission-list entries are alternatives, so another allowed entry can grant
+access. Permission classes bypass evaluation for superusers. See the
+[denial recipe](../examples/permission_cookbook.md#deny-an-operation).
 
 ## GraphQL permission capabilities
 

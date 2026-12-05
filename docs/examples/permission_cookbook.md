@@ -8,6 +8,30 @@ For a complete setup and ordinary-user write examples, start with
 applies read policies to its responses; plain Python reads need explicit
 authorization at the application's response boundary.
 
+## Deny an operation
+
+Add this rule to a manager's nested `Permission` class to deny deletion to
+ordinary users:
+
+```python
+from general_manager.permission import AdditiveManagerPermission
+
+
+class Permission(AdditiveManagerPermission):
+    __delete__ = ["denyAll"]
+```
+
+With an existing manager instance `project` and a non-superuser `user`, verify
+the policy directly:
+
+```python
+assert not Permission(project, user).check_permission("delete", "id")
+```
+
+Do not add an allowing alternative to the same list. Superusers bypass these
+checks. For application write and read boundaries, see the
+[permission guide](../howto/add_permission_rule.md#deny-an-operation).
+
 ## Attribute-level rule sets
 
 ```python

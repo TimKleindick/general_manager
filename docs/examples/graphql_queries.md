@@ -704,6 +704,46 @@ The decorator and manager enforce their respective write policies.
 Failures use GraphQL's top-level `errors`; the mutation payload does not expose
 an `errors` field.
 
+## Atomically update two projects
+
+In a startup-loaded module, import your `Project` manager with an editable
+`status` field. Give the caller permission to use this mutation and to update
+both projects. Each write must use Django's default database alias:
+
+```python
+from general_manager.api import graph_ql_mutation
+from general_manager.permission import MutationPermission
+from projects.managers import Project
+
+
+class CanPublishProjects(MutationPermission):
+    __mutate__ = ["isAuthenticated"]
+
+
+@graph_ql_mutation(permission=CanPublishProjects, atomic=True)
+def publish_projects(info, primary: Project, related: Project) -> Project:
+    actor = info.context.user.pk
+    primary.update(status="published", creator_id=actor)
+    return related.update(status="published", creator_id=actor)
+```
+
+Send the following with an authenticated client and two existing project IDs:
+
+```graphql
+mutation PublishProjects($primary: ID!, $related: ID!) {
+  publishProjects(primary: $primary, related: $related) {
+    success
+    project { id status }
+  }
+}
+```
+
+If the second update raises, the first is rolled back. The mutation permission
+check runs before the transaction; manager write checks run inside the resolver.
+Later payload selections and direct Python calls are outside it. For another
+database, pass `using="alias"` and ensure both writes
+use that alias. See the [transaction guide](../howto/expose_via_graphql.md#make-related-writes-atomic).
+
 ## Aggregation via GraphQL property
 
 ```graphql

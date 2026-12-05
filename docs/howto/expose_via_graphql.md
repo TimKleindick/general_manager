@@ -1236,6 +1236,17 @@ def archive_project(info, project: Project) -> Project:
 
 Supported decorator forms are `@graph_ql_mutation`, `@graph_ql_mutation()`, `@graph_ql_mutation(SomePermission)`, and `@graph_ql_mutation(permission=SomePermission)`. Do not pass both a positional permission and `permission=`; the positional permission wins.
 
+### Make related writes atomic
+
+For a custom mutation that must update several records together, set
+`atomic=True` on the decorator and keep the writes on one database alias.
+If the resolver or initial payload assembly fails, that transaction rolls back
+before GraphQL maps the error. The permission check happens first. Select a
+non-default alias with `using="alias"`; direct Python calls are not wrapped.
+Avoid external I/O inside the transaction, and do not combine this option with
+`UploadToken` arguments. Follow the [two-project recipe](../examples/graphql_queries.md#atomically-update-two-projects)
+and the [API reference](../api/graphql.md#custom-mutations) for restrictions.
+
 Annotate every argument except the parameter named `info`, and add a return annotation. `info` is skipped by name and can appear in any position, but conventionally comes first. `Optional[T]` creates a nullable argument, default values become Graphene defaults, and `list[T]` creates a list argument. GeneralManager arguments with no declared inputs or a single `id` input become `ID`; GeneralManager arguments with multiple interface inputs become generated nested input objects. Manager values are normalized before permission checks: existing instances are preserved, `None` stays `None`, mapping inputs construct `Manager(**value)`, and non-mapping inputs construct `Manager(value)`. For `list[Manager]` and `List[Manager]` arguments, each list item follows that same normalization. Other supported annotations use the same scalar/object mapping as generated GraphQL fields.
 
 Return one type for a single output field, or a tuple of types for multiple output fields. Output field names are derived from the Python type name or type-alias name with a lower-case first letter, and every generated mutation also exposes `success`. Tuple return values are assigned to output fields in annotation order and must contain exactly one value per annotated output. A count mismatch is sanitized as `INTERNAL_SERVER_ERROR`; internal mismatch details are not exposed.
