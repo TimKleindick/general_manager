@@ -1623,6 +1623,7 @@ class _Runner:
         query_schema_witness = self.query_schema_cache.get(identity) if cached else None
         deadline_rejected = False
         quota_rejected = False
+        schema_freshness_changed = False
         if cached:
             result = self.call_cache[identity]
         else:
@@ -1701,7 +1702,9 @@ class _Runner:
                         # Capture order is authoritative. Commit freshness before
                         # releasing serialization or awaiting signals/persistence.
                         if self._valid_tool_evidence(call.name, result):
-                            self.evidence.observe_schema(runtime.task.task_id, result)
+                            schema_freshness_changed = self.evidence.observe_schema(
+                                runtime.task.task_id, result
+                            )
                         elif isinstance(backend_args.get("manager"), str) and (
                             result is None
                             or (
@@ -1810,7 +1813,12 @@ class _Runner:
                         runtime.task.task_id, requirement, existing.evidence_id
                     )
                     return result, True
-                return result, False
+                # A byte-identical capture can restore this task's own proof
+                # after a sibling invalidates it, but only if it remains current.
+                return (
+                    result,
+                    schema_freshness_changed and self.evidence.schema_current(existing),
+                )
             evidence_id = f"{runtime.task.task_id}:{kind}:{len(self.evidence.for_task(runtime.task.task_id)) + 1}"
             record = EvidenceRecord.create(
                 evidence_id,

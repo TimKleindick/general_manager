@@ -9,33 +9,38 @@ import asyncio
 import json
 
 from experiments.gm_eval.runtime import bootstrap
-runtime = bootstrap(manager_count=5)
+runtime = bootstrap(manager_count=5, snapshot="TREND")
 from experiments.gm_eval.execution.scripted import ScriptedFactory
 from experiments.gm_eval.harness import run_case
 from experiments.gm_eval.profiles import make_profile
 from general_manager.chat.providers.base import ToolCallEvent
 
-def scenario(available):
+def scenario(available, direction):
     manager,field,question = (
-        ("Shipment","shippedAt","When was the latest shipment?")
+        ("Shipment","shippedAt",f"When was the {'earliest' if direction == 'ASC' else 'latest'} shipment?")
         if available else ("Project","createdAt","Welches Projekt wurde zuletzt erstellt?")
     )
     plan = {"intent":"read","tasks":[
         {"task_id":"root","objective":question,"depends_on":[],"routing_features":[],
          "completion_criteria":["criterion"], "requirements":[
              {"requirement_id":"criterion","kind":"query","operation":None,
-              "description":"Read the exact date in descending order.",
-              "query_field":{"manager":manager,"field":field,"direction":"DESC"}}
+              "description":f"Read the exact date in {direction} order.",
+              "query_field":{"manager":manager,"field":field,"direction":direction}}
          ]}
     ]}
     planner = json.dumps({"plan":plan,"choices":[],"definition_bindings":[],"clarification_requests":[]})
-    def query(call_id, selected, priority, direction):
+    def query(call_id, selected, priority, order):
+        term = {"field":priority}
+        if order is not None:
+            term["direction"] = order
         return ToolCallEvent(call_id, "query", {"manager":manager, "fields":selected,
-             "arguments":{"orderBy":[{"field":priority,"direction":direction}]}, "limit":1})
+             "arguments":{"orderBy":[term]}, "limit":1})
     complete = json.dumps({"action":"complete","evidence_ids":["root:query:1"]})
-    executor = [query("original-field", ["id",field], field, "ASC" if available else "DESC")]
+    wrong_order = "ASC" if available and direction == "DESC" else "DESC"
+    executor = [query("original-field", ["id",field], field, wrong_order)]
     if available:
-        executor += [query("corrected-sort", ["id",field], field, "DESC"),
+        correct_order = None if direction == "ASC" else direction
+        executor += [query("corrected-sort", ["id",{"field":field}], field, correct_order),
                      json.dumps({"action":"complete","evidence_ids":["root:query:2"]})]
     else:
         executor += [query("id-proxy", ["id","name"], "id", "DESC"), complete, complete]
@@ -65,13 +70,13 @@ def scenario(available):
 
 async def run():
     output = {}
-    for available in (False,True):
-        case,factory = scenario(available)
-        output[str(available)] = []
+    for label,available,direction in (("missing",False,"DESC"),("desc",True,"DESC"),("asc_default",True,"ASC")):
+        case,factory = scenario(available,direction)
+        output[label] = []
         for route in ("scheduler", "consumer"):
             report = await run_case(runtime, case, make_profile("weak-only"), factory(), route=route)
             turn, = report["turns"]
-            output[str(available)].append({
+            output[label].append({
                 "answer":turn["answer"], "terminal":turn["terminal"],
                 "tools":[call["result"] for call in turn["tool_results"]],
                 "roles":[call["role"] for call in report["trace"]["provider_calls"]],
@@ -83,7 +88,7 @@ try:
 finally:
     runtime.close()
 """)
-    missing, missing_consumer = results["False"]
+    missing, missing_consumer = results["missing"]
     assert missing == missing_consumer
     assert missing["answer"] == ""
     assert missing["terminal"]["code"] == "manager_unresolved"
@@ -91,8 +96,11 @@ finally:
     assert missing["tools"][1]["data"]
     assert "synthesizer" not in missing["roles"]
 
-    available, available_consumer = results["True"]
-    assert available == available_consumer
-    assert available["terminal"]["type"] == "done"
-    assert available["answer"] == available["tools"][1]["data"][0]["shippedAt"]
-    assert available["roles"].count("synthesizer") == 1
+    for label in ("desc", "asc_default"):
+        available, available_consumer = results[label]
+        assert available == available_consumer
+        assert available["terminal"]["type"] == "done"
+        assert available["answer"] == available["tools"][1]["data"][0]["shippedAt"]
+        assert available["roles"].count("synthesizer") == 1
+    assert results["desc"][0]["answer"] == "2026-09-30"
+    assert results["asc_default"][0]["answer"] == "2023-06-15"

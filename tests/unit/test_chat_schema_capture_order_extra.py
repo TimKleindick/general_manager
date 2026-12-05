@@ -132,3 +132,52 @@ def test_cancelled_capture_revokes_prior_proof_before_releasing_serialization():
         assert runner.evidence._schema_snapshots["Part"] is None
 
     asyncio.run(scenario())
+
+
+def test_superseded_restoration_is_not_progress_for_the_original_task():
+    req = requirement("overview", [])
+    tasks = [
+        PlannedTask(name, "Inspect Part", (), (req,), ("s",), ())
+        for name in ("original", "other")
+    ]
+    previous = record("original", "overview", snapshot=A).payload()
+    current = record("changed", "overview", snapshot=B).payload()
+    invalid = {"status": "error", "code": "schema_snapshot_mismatch"}
+    outputs = iter((previous, invalid, previous, current))
+    runner = _runner(lambda *_: next(outputs), tasks=tasks)
+    original, other = (runner.runtimes[task.task_id] for task in tasks)
+
+    def capture(runtime, call_id):
+        return runner.execute_tool(
+            runtime, ToolCallEvent(call_id, "get_manager_schema", {"manager": "Part"})
+        )
+
+    async def scenario():
+        await capture(original, "first")
+        await capture(other, "invalidated")
+        assert not runner.requirements_satisfied(original)
+
+        at_persistence, release = asyncio.Event(), asyncio.Event()
+
+        def append(*_, **__):
+            return None
+
+        async def run_sync(fn, args, kwargs):
+            if fn is append and not at_persistence.is_set():
+                at_persistence.set()
+                await release.wait()
+            return fn(*args, **kwargs)
+
+        runner.conversation = object()
+        runner.callbacks = replace(
+            runner.callbacks, run_sync=run_sync, append_message=append
+        )
+        restored = asyncio.create_task(capture(original, "restored"))
+        await asyncio.wait_for(at_persistence.wait(), timeout=5)
+        await capture(other, "superseded")
+        release.set()
+        assert await restored == (previous, False)
+        assert not runner.requirements_satisfied(original)
+        assert runner.requirements_satisfied(other)
+
+    asyncio.run(scenario())
