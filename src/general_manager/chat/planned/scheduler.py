@@ -1411,7 +1411,18 @@ class _Runner:
         ]
 
     def _adopt_child_evidence(self, parent: _TaskRuntime, child: _TaskRuntime) -> None:
-        """Recompute selected child arithmetic only through unambiguous parent links."""
+        """Adopt selected child evidence only through compatible parent links."""
+        selected = self._selected_records(child)
+        selected_by_requirement = {
+            requirement.requirement_id: tuple(
+                record
+                for record in self.evidence.for_requirement(
+                    child.task.task_id, requirement
+                )
+                if record in selected
+            )
+            for requirement in child.task.requirements
+        }
         mappings: dict[str, EvidenceRequirement] = {}
         for source_requirement in child.task.requirements:
             compatible = []
@@ -1422,6 +1433,15 @@ class _Runner:
                 ):
                     continue
                 if source_requirement.schema != target.schema:
+                    continue
+                # The executed read (not the child's optional declaration) must
+                # prove the parent's requested field and ordering.
+                if target.query_field is not None and not any(
+                    self.evidence.can_link(target, record)
+                    for record in selected_by_requirement[
+                        source_requirement.requirement_id
+                    ]
+                ):
                     continue
                 if source_requirement.binding is not None:
                     if target.binding is None or any(
@@ -1451,12 +1471,14 @@ class _Runner:
                     exact[0] if exact else compatible[0]
                 )
         imported: dict[str, str] = {}
-        for source in self._selected_records(child):
+        for source in selected:
             targets = {
-                mappings[req.requirement_id]
-                for req in child.task.requirements
-                if req.requirement_id in mappings
-                and source in self.evidence.for_requirement(child.task.task_id, req)
+                target
+                for requirement_id, target in mappings.items()
+                if source in selected_by_requirement[requirement_id]
+                and (
+                    target.query_field is None or self.evidence.can_link(target, source)
+                )
             }
             if len(targets) != 1:
                 continue
