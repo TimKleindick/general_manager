@@ -8,7 +8,11 @@ import json
 from types import MappingProxyType
 from typing import Any, Literal, NoReturn, TypeAlias
 
-from general_manager.chat.planned.models import EvidenceRequirement, REQUIREMENT_KINDS
+from general_manager.chat.planned.models import (
+    EvidenceRequirement,
+    QueryFieldBinding,
+    REQUIREMENT_KINDS,
+)
 
 
 EvidenceKind: TypeAlias = Literal["schema", "path", "query", "calculation"]
@@ -439,13 +443,51 @@ def _schema_compatible(
     return binding.view != "detail" or bool(set(binding.types) & set(payload["types"]))
 
 
+def _query_field_compatible(binding: QueryFieldBinding, record: EvidenceRecord) -> bool:
+    try:
+        call = json.loads(record.call_identity)
+    except ValueError:
+        return False
+    if not isinstance(call, Mapping) or call.get("name") != "query":
+        return False
+    args = call.get("args")
+    if not isinstance(args, Mapping) or args.get("manager") != binding.manager:
+        return False
+    fields = args.get("fields")
+    if not isinstance(fields, list) or binding.field not in fields:
+        return False
+    if binding.direction is not None:
+        arguments = args.get("arguments")
+        order = arguments.get("orderBy") if isinstance(arguments, Mapping) else None
+        if (
+            not isinstance(order, list)
+            or not order
+            or order[0] != {"field": binding.field, "direction": binding.direction}
+        ):
+            return False
+    payload = record.payload()
+    rows = payload.get("data") if isinstance(payload, Mapping) else None
+    if not isinstance(rows, list):
+        return False
+    if not rows:
+        return payload.get("complete") is True
+    return all(
+        isinstance(row, Mapping)
+        and isinstance(row.get(binding.field), (str, bool, int, float))
+        for row in rows
+    )
+
+
 def _compatible(requirement: EvidenceRequirement, record: EvidenceRecord) -> bool:
     if requirement.kind != record.kind:
         return False
     if requirement.kind == "schema":
         return requirement.operation is None and _schema_compatible(requirement, record)
     if requirement.kind != "calculation":
-        return requirement.operation is None
+        return requirement.operation is None and (
+            requirement.query_field is None
+            or _query_field_compatible(requirement.query_field, record)
+        )
     if requirement.operation is None:
         return False
     payload = record.payload()

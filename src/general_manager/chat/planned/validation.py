@@ -31,6 +31,7 @@ from general_manager.chat.planned.models import (
     EvidenceRequirement,
     CalculationBinding,
     SchemaBinding,
+    QueryFieldBinding,
     PlannedTask,
     RequirementKind,
     RoutingFeature,
@@ -220,6 +221,14 @@ def _validate_requirement_record(
                 path=f"{path}.schema",
                 expected="an exact manager/view/type/snapshot binding",
             )
+    if value.query_field is not None and (
+        value.kind != "query" or not isinstance(value.query_field, QueryFieldBinding)
+    ):
+        _invalid(
+            "Only query requirements define a query field binding.",
+            path=f"{path}.query_field",
+            expected="a QueryFieldBinding on kind query",
+        )
     return value
 
 
@@ -365,15 +374,15 @@ def _parse_requirement(
     value: object, seen_requirement_ids: set[str], path: str
 ) -> EvidenceRequirement:
     mapping = _mapping(value, path)
-    _exact_keys(
-        mapping,
-        _REQUIREMENT_KEYS | {"binding"}
-        if mapping.get("kind") == "calculation"
-        else _REQUIREMENT_KEYS | {"schema"}
-        if mapping.get("kind") == "schema" and "schema" in mapping
-        else _REQUIREMENT_KEYS,
-        path,
-    )
+    kind = mapping.get("kind")
+    keys = _REQUIREMENT_KEYS
+    if kind == "calculation":
+        keys |= {"binding"}
+    elif kind == "schema" and "schema" in mapping:
+        keys |= {"schema"}
+    elif kind == "query" and "query_field" in mapping:
+        keys |= {"query_field"}
+    _exact_keys(mapping, keys, path)
     try:
         binding = (
             CalculationBinding.from_mapping(mapping["binding"])
@@ -398,6 +407,18 @@ def _parse_requirement(
             path=f"{path}.schema",
             expected="an exact manager/view/type/snapshot binding",
         )
+    try:
+        query_field = (
+            QueryFieldBinding.from_mapping(mapping["query_field"])
+            if "query_field" in mapping
+            else None
+        )
+    except ValueError:
+        _invalid(
+            "Invalid query field binding.",
+            path=f"{path}.query_field",
+            expected="an exact manager and direct GraphQL field with optional ASC or DESC",
+        )
     # Runtime validation below checks every field before trusting these annotations.
     parsed = EvidenceRequirement(
         requirement_id=cast(str, mapping["requirement_id"]),
@@ -407,6 +428,7 @@ def _parse_requirement(
         binding=binding,
         binding_required=mapping.get("kind") == "calculation",
         schema=schema,
+        query_field=query_field,
     )
     return _validate_requirement_record(parsed, seen_requirement_ids, path)
 

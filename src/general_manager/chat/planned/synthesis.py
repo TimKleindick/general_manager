@@ -150,6 +150,11 @@ def _task_context_data(
                         "description": requirement.description,
                         "operation": requirement.operation,
                         **(
+                            {"query_field": requirement.query_field.as_mapping()}
+                            if requirement.query_field is not None
+                            else {}
+                        ),
+                        **(
                             {"schema": requirement.schema.as_mapping()}
                             if requirement.schema is not None
                             else {}
