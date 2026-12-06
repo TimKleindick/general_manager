@@ -879,6 +879,13 @@ another immutable evidence record. Add that returned record to an
 `EvidenceStore` explicitly when it should participate in later requirement
 resolution; the calculation helper does not persist it itself.
 
+`EvidenceStore.observe_schema(task_id: str, payload: object) -> bool` records
+the valid manager snapshot as turn-wide freshness and returns `True` when that
+snapshot changes, including restoration after invalidation. It returns `False`
+for invalid metadata or an unchanged snapshot. The `task_id` argument is kept
+for compatibility; freshness is shared across tasks. This observes metadata but
+does not add or link an evidence record. Earlier versions returned `None`.
+
 ::: general_manager.chat.planned.evidence.EvidenceError
 
 ::: general_manager.chat.planned.evidence.InvalidEvidenceError

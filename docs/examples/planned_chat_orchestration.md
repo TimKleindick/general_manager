@@ -54,6 +54,19 @@ invalidates the snapshot; never substitute a full schema as an implicit recovery
 
 This sequence observes definitions. In the planned scheduler it establishes a
 requirement only when correctly linked to that task's declared scope.
+For integrations managing an `EvidenceStore` directly, the freshness observation
+reports whether the manager snapshot changed:
+
+```python
+from general_manager.chat.planned.evidence import EvidenceStore
+
+store = EvidenceStore()
+assert store.observe_schema("root", overview) is True
+assert store.observe_schema("root", overview) is False
+```
+
+This does not add or link the schema as evidence. The scheduler normally owns
+freshness tracking, including invalidation and restoration.
 
 ## Use an overview's scalar filters
 
