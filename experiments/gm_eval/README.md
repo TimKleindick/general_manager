@@ -90,36 +90,51 @@ low/high scenario object only in the forecast scenario year slot. See
 
 ## Running and judging a candidate
 
-Use the same `run` command for any case selection. Repeat `--case`; the runner
-retains catalog order and executes every original turn of each selected case.
-Unknown IDs and duplicate IDs are errors before setup or authentication. Without
-`--case`, `run` selects **all 121 cases and 149 turns**. The separate offline
-`parity` command retains its small default infrastructure sample.
+The local `run` command accepts an explicit case selection. Repeat `--case`;
+the runner preserves catalog order and all original turns. For isolation, a
+live invocation uses one synthetic fixture configuration. Run other fixture
+configurations in separate invocations. Without `--case`, only
+`--prepare-only` can select all 121 cases and 149 turns.
 
 ```bash
-# Prepare intent locally; this does not authenticate or call a model.
-python -m experiments.gm_eval run --prepare-only --case E103 --case E107 \
+# Save the selected request without reading credentials or calling a model.
+python -m experiments.gm_eval run --prepare-only --case E001 --case E002 \
   --output /tmp/gm-eval-selection
 
-# Start the same selection with its reviewed infrastructure/start record.
-python -m experiments.gm_eval run --case E103 --case E107 \
-  --start-record "$GM_EVAL_START_RECORD" \
-  --start-record-sha256 "$GM_EVAL_START_SHA256"
-
-# No case arguments means the entire catalog, with a matching full-run record.
-python -m experiments.gm_eval run \
-  --start-record "$GM_EVAL_START_RECORD" \
-  --start-record-sha256 "$GM_EVAL_START_SHA256"
+# Use an actual eligible model from your ChatGPT plan; this prompts locally.
+python -m experiments.gm_eval run --case E001 --case E002 \
+  --model "$CHATGPT_MODEL" --max-requests 8 --output /tmp/gm-eval-local
 ```
 
-The reviewed infrastructure supplies `R26_EXPECTED_CONTROL_MANIFEST_SHA256` and
-the matching fresh start record. The command delegates to the existing serial
-supervisor; it never creates its own authentication, retry or admission path.
-Selection, models, budgets, source, output location and review receipts remain
-bound before execution. A record for a subset cannot authorize an invocation
-without `--case`. A saved request is intent, not permission to start.
-`--seed`, `--profile` and `--scale` belong to offline commands and are rejected
-for `run`; live settings come from the reviewed record.
+For the catalog A/B use `--compare-catalog` and set `--max-requests 16`
+for the two single-turn examples above. It runs both variants in fresh
+conversations on the same fixture and model, alternating order by case and
+allocating up to four model calls per variant per case. Only the planner's
+catalog encoding changes. Compare the final answers with the expected fixture
+results before comparing provider-reported input usage. A budget stop,
+interrupted response, or unsupported answer is not a successful comparison.
+
+The live command requires a fresh report directory. Confirm at the prompt or use
+`--confirm-live` to explicitly start with an already connected ChatGPT account.
+The latter never opens a sign-in flow. Use an isolated environment with this
+checkout's `src` first, not an installed copy of GeneralManager. It uses Sign in with ChatGPT only, with no Azure or API-key
+fallback and no automatic transport retries. All roles share the explicitly
+chosen 1-16 request limit; failed attempts count against it. Request body size
+is measured, not capped by this runner. The console summary and report include
+provider-reported token counts, and the report also breaks usage down by case
+and variant. If usage is missing, the corresponding full total is null and
+the reported subtotal and coverage remain visible. Provider limits still
+apply. The runner does not launch a
+separate judge: the trace is available for scoring but a completed run alone
+does not establish answer quality. `--seed`, `--profile`, and `--scale` are
+offline-only. The offline `parity` command retains its own default sample.
+
+There is no input-token budget by default. To opt in for a live eval, pass
+`--input-token-budget N` (or `input_token_budget=N` to the local runner).
+It applies separately to each case and variant. The runner checks cumulative
+provider-reported input tokens before starting the next model call. A call
+can cross that threshold, and missing usage is not estimated, so this is not
+a hard provider or billing cap. Request bytes are still only measured.
 
 Optionally add `--first-message "Your explicit question"` to preparation and
 execution. It replaces only the first user message of **each** selected case;
@@ -144,8 +159,7 @@ network access and never reuses a real inference response.
 A candidate uses production role construction, `prepare_planned_turn`,
 `iter_planned_read_events`, native tools and durable conversation storage.
 The adapter is read-only. Explicit scripted providers test infrastructure;
-provider-backed runs need the selected real provider/transport and source-bound
-admission. No helper silently injects a missing query, widens schema exposure,
+provider-backed runs need the selected real provider and bounded transport. No helper silently injects a missing query, widens schema exposure,
 repairs tool arguments or fabricates an answer.
 
 Retain complete original conversations, request/response bodies, call IDs,

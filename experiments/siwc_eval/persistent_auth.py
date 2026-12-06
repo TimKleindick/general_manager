@@ -155,11 +155,13 @@ def restore_or_login(path: Path) -> PersistentSession:
 
 
 @contextmanager
-def saved_session() -> Iterator[PersistentSession]:
+def saved_session(*, allow_login: bool = True) -> Iterator[PersistentSession]:
     path = credential_path()
     private_directory(path)
     # Serialize the entire session across processes, including refresh and logout.
     with FileLock(str(path.with_suffix(".lock")), timeout=0):
+        if not allow_login and not path.exists():
+            raise EvalError("interactive_login_required")
         session = restore_or_login(path)
         try:
             yield session
