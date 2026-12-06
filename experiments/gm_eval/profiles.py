@@ -18,19 +18,18 @@ if TYPE_CHECKING:
         ToolDefinition,
     )
 
-from .profile_defaults import (
-    DEFAULT_DOWNSTREAM_MODEL,
-    DEFAULT_DOWNSTREAM_REASONING,
-    DEFAULT_EVAL_PROFILE,
-    DEFAULT_PLANNER_MODEL,
-    DEFAULT_PLANNER_REASONING,
-    EVAL_PROFILES,
-)
+from .profile_defaults import DEFAULT_EVAL_PROFILE, EVAL_PROFILES
 from .trace import TraceRecorder, fingerprint, sanitize
 from general_manager.chat.planned.schema_projection import (
     REFERENCE_VERSION as REFERENCE_TRANSPORT_VERSION,
     SYNTHESIS_REFERENCE_VERSION as SYNTHESIS_REFERENCE_TRANSPORT_VERSION,
     VERSION as SCHEMA_TRANSPORT_VERSION,
+)
+from general_manager.chat.profiles import (
+    DEFAULT_RESPONSES_DOWNSTREAM_MODEL,
+    DEFAULT_RESPONSES_DOWNSTREAM_REASONING,
+    DEFAULT_RESPONSES_PLANNER_MODEL,
+    DEFAULT_RESPONSES_PLANNER_REASONING,
 )
 
 
@@ -73,7 +72,9 @@ class EvaluationProfile:
             or self.name == "strong-only"
             or (self.name == "weak-fallback" and role == "fallback")
         )
-        reasoning = DEFAULT_PLANNER_REASONING if default_planner else self.reasoning
+        reasoning = (
+            DEFAULT_RESPONSES_PLANNER_REASONING if default_planner else self.reasoning
+        )
         return {
             "model": self.strong_model if strong else self.weak_model,
             "reasoning": reasoning,
@@ -126,15 +127,19 @@ def make_profile(
     *,
     weak_model: str | None = None,
     strong_model: str | None = None,
-    reasoning: str = DEFAULT_DOWNSTREAM_REASONING,
+    reasoning: str = DEFAULT_RESPONSES_DOWNSTREAM_REASONING,
 ) -> EvaluationProfile:
     if weak_model is None:
         weak_model = (
-            DEFAULT_DOWNSTREAM_MODEL if name == DEFAULT_EVAL_PROFILE else "gpt-5.6-luna"
+            DEFAULT_RESPONSES_DOWNSTREAM_MODEL
+            if name == DEFAULT_EVAL_PROFILE
+            else "gpt-5.6-luna"
         )
     if strong_model is None:
         strong_model = (
-            DEFAULT_PLANNER_MODEL if name == DEFAULT_EVAL_PROFILE else "gpt-6-astra"
+            DEFAULT_RESPONSES_PLANNER_MODEL
+            if name == DEFAULT_EVAL_PROFILE
+            else "gpt-6-astra"
         )
     if name not in EVAL_PROFILES or not weak_model or not strong_model or not reasoning:
         raise ValueError("invalid_evaluation_profile")

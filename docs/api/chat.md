@@ -155,18 +155,52 @@ Timeout enforcement depends on the execution path:
 `GoogleProvider` is an alias of `GeminiProvider`. The OpenAI provider accepts a
 `base_url` for OpenAI-compatible services.
 
-The source-checkout Responses evaluation profile
-uses GPT-6.2 Sol (high) for planning and GPT-6.1 Terra (medium) for the other
-planned roles. It does not change installed app defaults or configured provider
-profiles. The built-in OpenAI provider uses Chat Completions; GPT-6.1 Terra
-[requires Responses for tool calling](https://developers.openai.com/api/docs/models/gpt-6.1-terra).
-Do not use the evaluation split as a drop-in replacement for a Chat Completions
-or Azure deployment.
-
 Each OpenAI completion owns its SDK client and response stream and closes them
 on completion, failure, cancellation, or early iterator closure. Client cleanup
 also runs if creating the response stream fails; cleanup preserves an existing
 request failure or cancellation.
+
+The source-checkout Responses evaluation profile uses GPT-6.2 Sol (high) for planning and GPT-6.1 Terra (medium) for the other
+planned roles. It does not change installed app defaults or configured provider
+profiles. The built-in OpenAI provider uses Chat Completions; GPT-6.1 Terra
+[requires Responses for tool calling](https://developers.openai.com/api/docs/models/gpt-6.1-terra).
+Do not use the evaluation split as a drop-in replacement for a Chat Completions
+deployment.
+
+### Opt in to the Sol/Terra Responses role preset
+
+A Responses-capable integration can opt in to the same split using
+`sol_terra_responses_profiles`. Pass the actual model IDs or deployment
+aliases verified for the configured endpoint. The provider must support
+Responses tool calling and map the profile's `reasoning_effort` to the
+Responses request's `reasoning.effort`.
+
+```python
+from general_manager.chat.profiles import sol_terra_responses_profiles
+
+profiles, roles = sol_terra_responses_profiles(
+    provider="myproject.chat.ResponsesProvider",
+    provider_config={"timeout_seconds": 60},
+    trust_group="my-responses-project",
+    planner_model="verified-sol-deployment",
+    downstream_model="verified-terra-deployment",
+)
+
+GENERAL_MANAGER = {
+    "CHAT": {
+        "enabled": True,
+        "provider_profiles": profiles,
+        "planned": {"roles": roles},
+    },
+}
+```
+
+The preset uses independent copies of the shared provider configuration. It
+sets the model and effort for each role; all profiles use the supplied
+provider and trust group. Omit deployment aliases only when the endpoint
+offers the default IDs (`gpt-6.2-sol` and `gpt-6.1-terra`). Calling the helper
+does not authenticate, check deployment availability, or change existing
+profile settings. Any separately configured mutation provider is unchanged.
 
 ### Optional schema guidance
 
