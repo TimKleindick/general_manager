@@ -4,6 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+RECORD_DISPLAY_GUIDANCE = (
+    "Use authorized human-readable record names or designations in user-facing "
+    "answers and questions, or meaningful business codes when needed. Internal "
+    "database IDs are for tool calls and joins only; never use them as labels, "
+    "choices or answer content. If no readable label is available, explain the "
+    "limitation rather than substituting an ID."
+)
+
 DATA_QUESTION_MARKERS = (
     "which ",
     "list ",

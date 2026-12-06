@@ -9,6 +9,7 @@ from copy import deepcopy
 import json
 from typing import Any, NoReturn
 
+from general_manager.chat.grounding import RECORD_DISPLAY_GUIDANCE
 from general_manager.chat.planned.budget import RoundBudget, RoundBudgetExhausted
 from general_manager.chat.planned.config import (
     PlannedChatSettings,
@@ -225,7 +226,7 @@ _SYNTHESIS_INSTRUCTION = "".join(
         "evidence_ids or other fields to an analytical clarification. For record_selector, "
         "use only that requirement and supply selector with evidence_id and field. The witness "
         "must be an eligible complete query with 2-20 distinct returned identities in a selected "
-        "id, code, name or designation field. The runtime renders those actual choices and "
+        "name, designation or meaningful business code field. The runtime renders those actual choices and "
         "grounds the question in that query; never provide your own choice labels. Use this "
         "branch only for a concrete identity choice still unresolved by the user, not merely "
         "because multiple records exist. Select only choices still open "
@@ -276,6 +277,10 @@ _SYNTHESIS_INSTRUCTION = "".join(
         RANKING_POPULATION_RULE,
         CALENDAR_SCOPE_RULE,
         CLARIFICATION_CHOICE_RULE,
+        RECORD_DISPLAY_GUIDANCE,
+        "When several matching records give the same requested answer, answer directly. "
+        "If the requested facts differ and are available, report them with the readable "
+        "labels rather than requiring the user to select a record first. ",
         "If the user's analytical metric, period or population remains materially "
         "ambiguous, ask a concise clarification question instead of silently selecting "
         "one from the available results. State exactly which choice is needed; a generic "

@@ -1,4 +1,4 @@
-"""Preserve the evaluated role instructions and verbatim application context."""
+"""Preserve the reviewed role instructions and verbatim application context."""
 
 from dataclasses import replace
 from hashlib import sha256
@@ -59,21 +59,21 @@ def role_messages(role):
 @pytest.mark.parametrize(
     "role,expected_digest",
     [
-        ("planner", "8d27456e71dcc796e61eb922acf8d678f4a3fc8b62adbcd1659a78717c2da625"),
+        ("planner", "57e9a5da5d3ef011c281a05974a277ca4ebc102ea5b57ab38be0807872999205"),
         (
             "executor",
-            "9e032d066ecbaa3db7080eae3230b78e1f1f777899d8eb840c063d55cc8b2ece",
+            "aba248bbd6c76037e3f8017e5b638583a1c65bc51d9ae6a3709eed074961638e",
         ),
         (
             "synthesis",
-            "334e0b7bc297f54c6c538e6ffca3eb5bfa8ad5191fb66a3fa608b7397031b2db",
+            "fca48c9cd131ef61afd554ced30875fb1a62e73ff52d5d44cef468ca94b3877e",
         ),
     ],
 )
-def test_role_system_instructions_match_evaluated_contract(role, expected_digest):
-    # Synthesis retains the frozen 7e465eb2 digest. The planner and executor
-    # updates were exercised in the ten-case scalar-schema A/B on b75c0ab7.
-    # Further changes need review; application context is not hashed.
+def test_role_system_instructions_match_reviewed_contract(role, expected_digest):
+    # The scalar-schema A/B at b75c0ab7 predates the readable-label policy.
+    # This snapshot pins that deliberate prompt change for review; the hash
+    # itself is not a live model evaluation. Application context is not hashed.
     messages = role_messages(role)
     systems = [message.content for message in messages if message.role == "system"]
     assert systems.count(APPLICATION) == 1

@@ -111,6 +111,7 @@ def test_clear_followup_rejects_bare_selector_and_uses_existing_bounded_fallback
     [
         {"evidence_id": "invented", "field": "name"},
         {"evidence_id": "choices", "field": "amount"},
+        {"evidence_id": "choices", "field": "id"},
         {"evidence_id": "choices", "field": "project.name"},
         {
             "evidence_id": "choices",
@@ -141,6 +142,18 @@ def test_partial_unselected_or_unbound_query_cannot_supply_identity_choices(stor
     result = run([selector(), answer], store)
     assert result.answer == answer["answer"]
     assert len(_SynthesisProvider.calls) == 2
+
+
+def test_answer_contract_displays_readable_names_when_requested_fact_is_shared():
+    answer = {
+        "answer": "Alpha and Beta both belong to the same customer.",
+        "evidence_ids": ["choices"],
+    }
+    result = run([answer])
+    assert result.answer == answer["answer"]
+    system = _SynthesisProvider.calls[0][0].content
+    assert "database IDs are for tool calls and joins only" in system
+    assert "When several matching records give the same requested answer" in system
 
 
 def test_unresolved_other_user_decisions_remain_valid_even_with_complete_data():
