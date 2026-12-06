@@ -17,6 +17,7 @@ from uuid import uuid4
 from asgiref.sync import sync_to_async
 
 from .catalog import REFERENCE_VERSION, validate_reference_version
+from .profile_defaults import DEFAULT_EVAL_PROFILE
 from .profiles import (
     EvaluationProfile,
     ExperimentProvider,
@@ -1019,7 +1020,7 @@ def offline_check(
     runtime: Any,
     case_id: str,
     *,
-    profile: str = "weak-fallback",
+    profile: str = DEFAULT_EVAL_PROFILE,
     parity: bool = False,
     reference_version: str = REFERENCE_VERSION,
 ) -> dict[str, Any]:

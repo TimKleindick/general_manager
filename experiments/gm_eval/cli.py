@@ -16,6 +16,7 @@ import tempfile
 from typing import Any
 
 from .catalog import REFERENCE_VERSION
+from .profile_defaults import DEFAULT_EVAL_PROFILE, EVAL_PROFILES
 from .selection import ValidationError, build_run_request, select_cases
 
 
@@ -212,8 +213,8 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--seed", type=int, default=17)
     command.add_argument(
         "--profile",
-        choices=("weak-only", "weak-fallback", "strong-only"),
-        default="weak-fallback",
+        choices=EVAL_PROFILES,
+        default=DEFAULT_EVAL_PROFILE,
     )
     command.add_argument(
         "--output", type=Path, help="New report directory outside product commits."
