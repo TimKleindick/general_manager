@@ -14,7 +14,7 @@ from general_manager.chat.planned.evidence import (
     canonical_call_identity,
 )
 
-IDENTITY_FIELDS = ("id", "code", "name", "designation")
+RECORD_LABEL_FIELDS = ("name", "designation", "code")
 _MANAGER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _TEMPLATES = {
     "en": "Which {manager} record do you mean: {choices}?",
@@ -53,7 +53,7 @@ SELECTOR_CLARIFICATION_SCHEMA: dict[str, Any] = {
                     "required": ["evidence_id", "field"],
                     "properties": {
                         "evidence_id": {"type": "string"},
-                        "field": {"enum": list(IDENTITY_FIELDS)},
+                        "field": {"enum": list(RECORD_LABEL_FIELDS)},
                     },
                 },
             },
@@ -63,7 +63,7 @@ SELECTOR_CLARIFICATION_SCHEMA: dict[str, Any] = {
 
 
 def _invalid() -> NoReturn:
-    message = "record selector requires a selected complete identity query"
+    message = "record selector requires a selected complete query with readable labels"
     raise ValueError(message)
 
 
@@ -88,7 +88,7 @@ def render_selector(
     ):
         _invalid()
     evidence_id, field = witness["evidence_id"], witness["field"]
-    if not isinstance(evidence_id, str) or field not in IDENTITY_FIELDS:
+    if not isinstance(evidence_id, str) or field not in RECORD_LABEL_FIELDS:
         _invalid()
     record = next((item for item in records if item.evidence_id == evidence_id), None)
     if record is None or record.kind != "query":
@@ -134,8 +134,6 @@ def render_selector(
         if not isinstance(row, Mapping):
             _invalid()
         label = row.get(field)
-        if type(label) is int and field == "id":
-            label = str(label)
         if (
             not isinstance(label, str)
             or not label.strip()

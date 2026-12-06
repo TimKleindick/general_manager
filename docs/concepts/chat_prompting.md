@@ -95,7 +95,11 @@ fallback and does not create another round/deadline allowance.
 When a query finds ambiguous records, `clarify_selector` selects one current
 same-task query requirement and its actually linked evidence. The renderer
 requires 2–20 complete rows, an exact integer `total_count`, `complete=true`,
-`has_more=false` and distinct nonempty labels from a supported identity field.
+`has_more=false` and distinct nonempty names, designations or business codes.
+Internal database IDs remain usable in queries and joins but cannot be rendered
+as choices and should not be used as labels in ordinary answers. Read the
+visible labels and requested facts together when possible. If the answer is the
+same for every matching record, answer without asking the user to select one.
 Every option comes from that query. The executor must first query the relevant
 population; the scheduler does not filter a broader saved population for it.
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, cast
 
+from general_manager.chat.grounding import RECORD_DISPLAY_GUIDANCE
 from general_manager.chat.schema_index import build_schema_index
 from general_manager.chat.settings import get_chat_settings
 from general_manager.chat.tool_metadata import (
@@ -205,6 +206,7 @@ def _answer_rules_section() -> list[str]:
             "18. The tool result JSON is the source of truth even when it conflicts "
             "with general knowledge or previous assumptions."
         ),
+        RECORD_DISPLAY_GUIDANCE,
     ]
 
 

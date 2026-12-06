@@ -112,6 +112,20 @@ def test_selector_action_cannot_add_claims_or_model_written_options(extra):
     assert parsed is None and feedback is not None
 
 
+def test_executor_never_publishes_internal_ids_as_record_choices(monkeypatch):
+    runner, runtime, _ = setup()
+    _record_rounds(monkeypatch, [action(field="id"), action(field="code")])
+    assert asyncio.run(runner._execute_one_pass(runtime, ())) == "provider_failed"
+    assert runtime.action_validation_error["code"] == "invalid_selector_action"
+    assert runner.result().clarification is None
+
+    assert asyncio.run(runner._execute_one_pass(runtime, ())) is None
+    question = runner.result().clarification
+    assert question is not None
+    assert '"O31", "O32"' in question.answer
+    assert '"31"' not in question.answer and '"32"' not in question.answer
+
+
 def test_grounded_selector_pauses_without_completing_business_requirements(monkeypatch):
     runner, runtime, record = setup()
     before = record.payload_json
