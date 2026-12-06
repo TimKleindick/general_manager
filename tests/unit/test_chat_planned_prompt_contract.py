@@ -62,7 +62,7 @@ def role_messages(role):
         ("planner", "57e9a5da5d3ef011c281a05974a277ca4ebc102ea5b57ab38be0807872999205"),
         (
             "executor",
-            "aba248bbd6c76037e3f8017e5b638583a1c65bc51d9ae6a3709eed074961638e",
+            "fa4ae4d39b49d04f36879a2822f2a11ea71006ee1310ae16a43cde6202fc384e",
         ),
         (
             "synthesis",
@@ -72,7 +72,7 @@ def role_messages(role):
 )
 def test_role_system_instructions_match_reviewed_contract(role, expected_digest):
     # The scalar-schema A/B at b75c0ab7 predates the readable-label policy.
-    # This snapshot pins that deliberate prompt change for review; the hash
+    # This pins readable labels and the executor's targeted parameter guidance. The hash
     # itself is not a live model evaluation. Application context is not hashed.
     messages = role_messages(role)
     systems = [message.content for message in messages if message.role == "system"]
