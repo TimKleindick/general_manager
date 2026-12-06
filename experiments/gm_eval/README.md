@@ -24,7 +24,11 @@ python -m experiments.gm_eval offline --output /tmp/gm-eval-offline
 
 Choose a fresh output directory for each invocation. `--case` is repeatable;
 `--scale` selects 5, 10, 50, 100 or 250 managers. Scripted profiles are
-`weak-only`, `weak-fallback` and `strong-only`. `offline` combines selected
+the default `sol-terra`, `weak-only`, `weak-fallback` and `strong-only`.
+`sol-terra` assigns GPT-6.2 Sol with high reasoning to planning and GPT-6.1
+Terra with medium reasoning to execution, synthesis and fallback. The offline
+commands still use scripts; these labels only select the role configuration.
+`offline` combines selected
 catalog/oracle validation, fixture checks and the default transport-parity cases.
 Use `python -m experiments.gm_eval --help` to inspect exact options.
 
@@ -119,7 +123,12 @@ Selection, models, budgets, source, output location and review receipts remain
 bound before execution. A record for a subset cannot authorize an invocation
 without `--case`. A saved request is intent, not permission to start.
 `--seed`, `--profile` and `--scale` belong to offline commands and are rejected
-for `run`; live settings come from the reviewed record.
+for `run`; live settings come from the reviewed record. For a new Responses
+campaign, use the default profile factory `make_profile()` when constructing
+and reviewing the provider role configuration. Confirm that the authorized
+provider can use both model IDs with the requested reasoning efforts before
+binding the run. The profile does not override an existing reviewed record and
+does not work with a transport pinned to medium for every role.
 
 Optionally add `--first-message "Your explicit question"` to preparation and
 execution. It replaces only the first user message of **each** selected case;
