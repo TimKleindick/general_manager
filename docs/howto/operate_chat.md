@@ -76,6 +76,17 @@ Tool schema errors are corrective feedback and create no factual evidence.
 Unexpected failures keep generic public wording. Never expose credentials or raw
 provider exceptions to make a client error more descriptive.
 
+For `manager_unresolved`, inspect whether consecutive reads repeated existing
+observations without a new evidence link. Two such rounds stop planned work;
+the first repeat permits a correction. For a declared `query_field`, check the
+exact manager, top-level scalar selection and first `orderBy` term against the
+requirement, and confirm each returned row has a non-null value. A complete
+empty read also qualifies. Do not replace an unavailable criterion with an ID or
+another proxy. When schema discovery is needed, check the selected root's
+`scalar_filter_types` in the overview before requesting missing input details.
+See [query evidence](../concepts/chat_evidence.md#exact-query-fields) and the
+[chat recipes](../examples/planned_chat_orchestration.md).
+
 ## Investigate deadlines honestly
 
 The default stage settings are 90 seconds for planning/evidence and 30 seconds

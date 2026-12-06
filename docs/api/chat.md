@@ -826,6 +826,19 @@ dependencies.
 
 ::: general_manager.chat.planned.models.CALCULATION_OPERATIONS
 
+`QueryFieldBinding(manager: str, field: str, direction: Literal["ASC", "DESC"] | None = None)`
+binds a query requirement to an exact GraphQL manager and direct scalar field;
+both names must be GraphQL identifiers. An optional direction requires the
+first native `orderBy` term to match that field and direction. Construction and
+`from_mapping(value)` raise `ValueError` for invalid names, directions, or
+mapping shapes. `from_mapping` accepts only `manager`, `field` and an optional
+`direction`; `as_mapping()` returns those keys and omits an unspecified direction.
+Only query requirements may set `query_field`; omitting it preserves earlier
+unbound behavior. See [exact query fields](../concepts/chat_evidence.md#exact-query-fields)
+for selection and evidence compatibility rules.
+
+::: general_manager.chat.planned.models.QueryFieldBinding
+
 ::: general_manager.chat.planned.models.EvidenceRequirement
 
 ::: general_manager.chat.planned.models.PlannedTask
@@ -1173,8 +1186,14 @@ instructions do not supply missing coefficients, history, inputs or evidence.
 The public `get_manager_schema` tool, including Python calls through
 `execute_chat_tool`, defaults to `view="overview"`. It returns exact executable
 root argument signatures and defaults, output field signatures, relations and
-`type_manifest`. Inspection protocol 3 includes only direct signature references
-and visible relation manager references in the overview manifest. Transitive input
+`type_manifest`, and, when available, `scalar_filter_types`, a mapping of root names to direct
+scalar filter keys and their exact GraphQL types. It includes built-in Boolean,
+Float, ID, Int, String, Date and DateTime scalar inputs, but not lists, enums,
+nested inputs or other scalar types. Roots without such keys are omitted; the
+whole member is omitted when none are available. This is an additive overview
+field, not a change to the full-helper defaults or inspection version.
+Inspection protocol 3 includes only direct signature and visible relation manager
+references in the overview manifest. Transitive input
 graphs are discovered from each subsequent detail manifest. Responses carry
 `inspection_version=3`, and snapshot preimages bind projection version 3; old
 version-2 snapshot tokens require fresh observation. The manifest reports input/object/enum/scalar definitions,
