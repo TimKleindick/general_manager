@@ -50,7 +50,7 @@ from general_manager.interface.infrastructure.system_checks import register_syst
 
 if TYPE_CHECKING:
     from general_manager.manager.bulk_create import CreateManyBatchResult
-    from general_manager.manager.input import Input
+    from general_manager.manager.input import CalculationParameter, Input
     from general_manager.manager.general_manager import GeneralManager
     from general_manager.bucket.base_bucket import Bucket
     from general_manager.interface.manifests.capability_models import (
@@ -317,6 +317,23 @@ class _InputParsingPlan:
     dependency_items: tuple[tuple[str, tuple[str, ...]], ...]
     has_dependencies: bool
     field_state: tuple[tuple[str, int, bool, tuple[str, ...]], ...]
+
+
+class _DocumentedParameterConstraintError(InvalidInputConstraintError):
+    """Internal binding to the validated input declaration, not a public payload."""
+
+    def __init__(
+        self,
+        owner: type[GeneralManager],
+        name: str,
+        parameter: CalculationParameter[type[object]],
+        rule: Literal["bounds", "validator"],
+    ) -> None:
+        self.owner = owner
+        self.name = name
+        self.parameter = parameter
+        self.rule = rule
+        super().__init__(name, f"did not satisfy the configured {rule}")
 
 
 class InterfaceBase(ABC):
@@ -1129,6 +1146,7 @@ class InterfaceBase(ABC):
         if (
             input_field.min_value is not None or input_field.max_value is not None
         ) and not input_field.validate_bounds(value):
+            self._raise_documented_parameter_error(name, input_field, "bounds")
             raise InvalidInputConstraintError(
                 name,
                 f"{value} is outside the allowed range"
@@ -1138,6 +1156,7 @@ class InterfaceBase(ABC):
             value,
             identification,
         ):
+            self._raise_documented_parameter_error(name, input_field, "validator")
             raise InvalidInputConstraintError(
                 name,
                 f"{value} did not satisfy the configured validator",
@@ -1164,6 +1183,23 @@ class InterfaceBase(ABC):
 
         if value not in allowed_values:
             raise InvalidInputValueError(name, value, allowed_values)
+
+    def _raise_documented_parameter_error(
+        self,
+        name: str,
+        input_field: Input[type[object]],
+        rule: Literal["bounds", "validator"],
+    ) -> None:
+        from general_manager.manager.input import CalculationParameter
+
+        if (
+            isinstance(input_field, CalculationParameter)
+            and input_field.has_public_contract
+            and getattr(type(self), "parameter_fields", {}).get(name) is input_field
+        ):
+            raise _DocumentedParameterConstraintError(
+                type(self)._parent_class, name, input_field, rule
+            )
 
     @classmethod
     def create(cls, *args: object, **kwargs: object) -> dict[str, object]:

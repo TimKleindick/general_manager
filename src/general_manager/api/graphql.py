@@ -42,6 +42,7 @@ from general_manager.manager.meta import AttributeEvaluationError
 from django.db import DEFAULT_DB_ALIAS, models, transaction
 from django.utils.module_loading import import_string
 
+from general_manager.api.graphql_calculation_parameters import register_parameter_input
 from general_manager.api.graphql_identifiers import (
     build_identification_arguments,
     property_identifier_type,
@@ -2167,10 +2168,12 @@ class GraphQL:
                 name: graphene.InputField(
                     GraphQL._map_field_to_graphene_base_type(field.type),
                     required=field.required,
+                    description=field.description,
                 )
                 for name, field in parameters.items()
             },
         )
+        register_parameter_input(parameter_input, manager_class, parameters)
         return {
             "parameters": graphene.Argument(
                 parameter_input, required=any(p.required for p in parameters.values())

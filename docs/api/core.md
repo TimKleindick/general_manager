@@ -467,7 +467,8 @@ comparison propagate unchanged.
 ::: general_manager.manager.input.CalculationParameter
 
 `CalculationParameter(type, *, required=False, default=None, min_value=None,
-max_value=None, validator=None, normalizer=None)` declares a scalar applied to
+max_value=None, validator=None, normalizer=None, description=None,
+validator_description=None, example=None)` declares a scalar applied to
 each selected calculation. Import it from `general_manager` or
 `general_manager.manager`. Supported types are `str`, `bool`, `int`, `float`,
 `Decimal`, `date`, and `datetime`. Bounds, validation and normalization follow
@@ -477,7 +478,12 @@ parameter cannot have a non-`None` default. Unsupported types, contradictory
 required/default declarations, and an enumerated input depending on a parameter
 raise `InvalidCalculationParameterError` (a `TypeError`) from
 `general_manager.manager.input`. Parameter values participate in calculation
-identity and cache keys, but do not enumerate series. Added in 0.95.0.
+identity and cache keys, but do not enumerate series. Optional public
+descriptions and synthetic examples are available on the generated GraphQL
+parameter input. A validator description requires a configured validator;
+examples are validated and exposed only if representable by the native scalar.
+See [targeted chat discovery](../howto/expose_via_graphql.md#document-a-parameter-for-targeted-chat-discovery).
+Added in 0.95.0.
 
 `CalculationBucket.with_parameters(**parameters)` returns a new lazy bucket;
 it retains filters, exclusions and ordering and merges the supplied values with

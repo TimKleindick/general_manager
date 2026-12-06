@@ -1260,6 +1260,21 @@ class InvalidCalculationParameterError(TypeError):
         """An argument cannot change enumeration of the series population."""
         return cls(f"enumerated input {name!r} cannot depend on a parameter")
 
+    @classmethod
+    def undocumented_validator(cls) -> "InvalidCalculationParameterError":
+        """Reject a rule description not backed by a validator callback."""
+        return cls("validator description requires a validator")
+
+    @classmethod
+    def invalid_example(cls) -> "InvalidCalculationParameterError":
+        """Reject a nonrepresentative example without printing its value."""
+        return cls("example must match the declared scalar type and constraints")
+
+    @classmethod
+    def invalid_public_description(cls) -> "InvalidCalculationParameterError":
+        """Reject empty or excessively long public context."""
+        return cls("public descriptions must be nonempty text (at most 512 characters)")
+
 
 class CalculationParameter(Input[INPUT_TYPE]):
     """A scalar argument applied to each selected calculation, not a row filter.
@@ -1278,8 +1293,16 @@ class CalculationParameter(Input[INPUT_TYPE]):
         max_value: ScalarConstraint | None = None,
         validator: Validator | None = None,
         normalizer: Normalizer | None = None,
+        description: str | None = None,
+        validator_description: str | None = None,
+        example: object = None,
     ) -> None:
-        """Declare a scalar parameter and its optional constructor default."""
+        """Declare a scalar plus optional public GraphQL argument documentation.
+
+        An example is a synthetic scalar of the declared type. Its normalizer
+        and validator run once at declaration time, not during inspection.
+        Documented validators and normalizers must be safe to run on examples.
+        """
         if type not in (str, bool, int, float, Decimal, date, datetime):
             raise InvalidCalculationParameterError.scalar_required()
         if required and default is not None:
@@ -1293,6 +1316,44 @@ class CalculationParameter(Input[INPUT_TYPE]):
             normalizer=normalizer,
         )
         self.default = default
+        self.description = self._public_description(description)
+        self.validator_description = self._public_description(validator_description)
+        if self.validator_description is not None and validator is None:
+            raise InvalidCalculationParameterError.undocumented_validator()
+        self.example = example
+        if example is not None:
+            if example.__class__ is not self.type or (
+                isinstance(example, str) and len(example) > 512
+            ):
+                raise InvalidCalculationParameterError.invalid_example()
+            try:
+                normalized = self.cast(example)
+                valid = (
+                    isinstance(normalized, self.type)
+                    and self.validate_bounds(normalized)
+                    and self.validate_with_callable(normalized)
+                )
+            except Exception as exc:
+                raise InvalidCalculationParameterError.invalid_example() from exc
+            if not valid:
+                raise InvalidCalculationParameterError.invalid_example()
+
+    @staticmethod
+    def _public_description(text: str | None) -> str | None:
+        if text is not None and (
+            not isinstance(text, str) or not text.strip() or len(text) > 512
+        ):
+            raise InvalidCalculationParameterError.invalid_public_description()
+        return text
+
+    @property
+    def has_public_contract(self) -> bool:
+        """Whether the application opted into public metadata for this parameter."""
+        return (
+            self.description is not None
+            or self.validator_description is not None
+            or self.example is not None
+        )
 
 
 def _prepare_normalized_identification(

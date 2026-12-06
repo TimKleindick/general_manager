@@ -353,3 +353,70 @@ def test_native_contract_error_reaches_executor_without_becoming_evidence():
     assert "contract 2" in result["message"]
     assert not valid
     assert runner.evidence.for_task("task_1") == ()
+
+
+@pytest.mark.parametrize("correct_parameter", [True, False])
+def test_query_parameter_feedback_allows_changed_read_but_stops_identical_failure(
+    monkeypatch, correct_parameter
+):
+    executed = []
+    feedback = {
+        "status": "error",
+        "code": "invalid_query_parameter",
+        "issues": [
+            {
+                "field_path": ["parameterSeriesList"],
+                "argument_path": ["parameters", "endMonth"],
+                "type": "Date",
+                "rule": "validator",
+                "expected": "Use the first day of the reporting month.",
+            }
+        ],
+    }
+
+    def execute(_name, args, _context):
+        month = args["arguments"]["parameters"]["endMonth"]
+        executed.append(month)
+        if month == "2026-03-15":
+            return feedback
+        return {"data": [{"totals": 6}], "total_count": 1, "complete": True}
+
+    runner = _runner(execute)
+    runtime = runner.runtimes["task_1"]
+
+    def query(call_id, end_month):
+        return ToolCallEvent(
+            call_id,
+            "query",
+            {
+                "manager": "ParameterSeries",
+                "root": "parameterSeriesList",
+                "fields": ["totals"],
+                "arguments": {"parameters": {"endMonth": end_month}},
+            },
+        )
+
+    calls = _record_rounds(
+        monkeypatch,
+        [
+            query("bad", "2026-03-15"),
+            query("retry", "2026-03-01" if correct_parameter else "2026-03-15"),
+            {"action": "complete", "evidence_ids": ["task_1:query:1"]},
+        ],
+    )
+    asyncio.run(runner.run_task(runtime))
+
+    assert any(msg.tool_result == feedback for msg in _pairs(calls[1][1]))
+    if correct_parameter:
+        assert executed == ["2026-03-15", "2026-03-01"]
+        assert runtime.status == "resolved"
+        assert len(calls) == 3
+        assert [record.payload()["data"] for record in runner.evidence.records] == [
+            [{"totals": 6}]
+        ]
+    else:
+        assert executed == ["2026-03-15"]
+        assert runtime.status == "blocked"
+        assert runtime.reason == "manager_unresolved"
+        assert len(calls) == 2
+        assert runner.evidence.records == ()
