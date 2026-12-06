@@ -1377,6 +1377,44 @@ are not filter, sort, or group keys. Applying a nonempty parameter input to an a
 materialized relation produces a GraphQL error; parameters do not bypass read
 permissions.
 
+### Document a parameter for targeted chat discovery
+
+Add public metadata to the same declaration that owns validation:
+
+```python
+from datetime import date
+
+from general_manager import CalculationParameter
+
+
+end_month = CalculationParameter(
+    date,
+    description="Last reporting month included in the series.",
+    validator=lambda month: month.day == 1,
+    validator_description="Use the first day of a reporting month.",
+    example=date(2026, 3, 1),
+)
+```
+
+The example is checked using the declaration's normalization, bounds and
+validator when it is declared. Use deterministic, side-effect-free callbacks
+with documented examples. Use synthetic values and public descriptions only:
+this metadata describes the API and is not protected as row data.
+
+In chat, use the overview to identify the native type of the root's
+`parameters` argument. Then request only that type using
+`get_manager_schema(view="detail")` with the same snapshot. Its fields can
+contain a description and a `parameter_contract` with the validator's public
+rule, representable static bounds, and a GraphQL-compatible example. Do not
+copy sample dates or values when they do not match the user's request.
+
+For matching native input-coercion and documented constraint rejections, the
+chat query tool returns `invalid_query_parameter` with the field path and the
+argument path, plus available public guidance. It does not expose the invalid
+value, raw resolver failure, or partial results as evidence. Correct the
+argument before retrying. Reads still run against the same GraphQL permission
+scope as before.
+
 For a complete manager and Python binding example, see the
 [series recipe](../examples/graphql_queries.md#bind-calculation-series-parameters).
 The [concept](../concepts/interfaces/computed_data_interfaces.md#bind-parameters-to-a-calculation-series)

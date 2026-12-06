@@ -18,6 +18,7 @@ from general_manager.api.graphql_resolvers import (
     _pagination_sizes,
 )
 from general_manager.chat.rate_limits import get_query_timeout_ms
+from general_manager.chat.query_parameter_feedback import ChatQueryParameterError
 from general_manager.chat.mutation_inputs import mutation_document
 from general_manager.chat.graphql_contract import (
     ReadCompiler,
@@ -218,18 +219,21 @@ def execute_chat_tool(
 ) -> Any:
     """Dispatch a named chat tool."""
     direct_manager = _manager_name_from_direct_tool(name)
-    if direct_manager is not None:
+    if direct_manager is not None or name == "query":
         limit, offset = _normalize_query_pagination(args)
-        return query(
-            manager=direct_manager,
-            root=args.get("root"),
-            arguments=args.get("arguments"),
-            filters=args.get("filters", {}),
-            fields=args.get("fields", []),
-            limit=limit,
-            offset=offset,
-            context=context,
-        )
+        try:
+            return query(
+                manager=direct_manager or str(args.get("manager", "")),
+                root=args.get("root"),
+                arguments=args.get("arguments"),
+                filters=args.get("filters", {}),
+                fields=args.get("fields", []),
+                limit=limit,
+                offset=offset,
+                context=context,
+            )
+        except ChatQueryParameterError as error:
+            return error.tool_result()
     if name == "search_managers":
         return search_managers(str(args.get("query", "")))
     if name == "get_manager_schema":
@@ -239,18 +243,6 @@ def execute_chat_tool(
     if name == "find_path":
         return find_path(
             str(args.get("from_manager", "")), str(args.get("to_manager", ""))
-        )
-    if name == "query":
-        limit, offset = _normalize_query_pagination(args)
-        return query(
-            manager=str(args.get("manager", "")),
-            root=args.get("root"),
-            arguments=args.get("arguments"),
-            filters=args.get("filters", {}),
-            fields=args.get("fields", []),
-            limit=limit,
-            offset=offset,
-            context=context,
         )
     if name == "mutate":
         return mutate(
@@ -731,6 +723,9 @@ def query(
         result = _execute_graphql(schema, query_text, variables, context)
     errors = getattr(result, "errors", None)
     if errors:
+        parameter_error = compiler.parameter_feedback.resolver_error(errors, variables)
+        if parameter_error is not None:
+            raise parameter_error
         original_errors = [getattr(error, "original_error", None) for error in errors]
         if all(
             isinstance(error, UnsupportedExcludeNoneRelationFilterError)

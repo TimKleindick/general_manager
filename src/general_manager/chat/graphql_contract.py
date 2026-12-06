@@ -33,6 +33,10 @@ from graphql.language import ast
 from graphql.language.ast import OperationType
 
 from general_manager.api.graphql import GraphQL
+from general_manager.api.graphql_calculation_parameters import (
+    public_parameter_contracts,
+)
+from general_manager.chat.query_parameter_feedback import QueryParameterFeedback
 from general_manager.api.graphql_filter_contract import (
     public_filter_contracts,
     public_population_contract,
@@ -543,6 +547,13 @@ def _copy_contract_schema(
         for identity, contract in public_filter_contracts(named).items()
         if any(id(field) == identity for field in fields.values())
     }
+    captured_parameters = {
+        identity: contract
+        for named, fields in selected.values()
+        if is_input_object_type(named)
+        for identity, contract in public_parameter_contracts(named).items()
+        if any(id(field) == identity for field in fields.values())
+    }
     captured_values = {
         identity: contract
         for named, fields in selected.values()
@@ -591,6 +602,9 @@ def _copy_contract_schema(
             copied._contract_argument_info["filter_contract"] = deepcopy(
                 filter_contract
             )
+        parameter_contract = captured_parameters.get(id(value))
+        if parameter_contract is not None:
+            copied._contract_argument_info["parameter_contract"] = parameter_contract
         return copied
 
     def copy_field(value: Any, *, input_field: bool) -> Any:
@@ -871,9 +885,13 @@ class ReadCompiler:
         self.manager_types = _manager_types(schema)
         self.variables: dict[str, Any] = {}
         self.definitions: list[ast.VariableDefinitionNode] = []
+        self.parameter_feedback = QueryParameterFeedback()
 
     def arguments(
-        self, field: Any, values: Mapping[str, Any]
+        self,
+        field: Any,
+        values: Mapping[str, Any],
+        field_path: tuple[str, ...] = (),
     ) -> tuple[ast.ArgumentNode, ...]:
         nodes = []
         for name, argument in field.args.items():
@@ -891,6 +909,7 @@ class ReadCompiler:
                 )
             argument = field.args[name]
             variable_name = f"v{len(self.variables)}"
+            self.parameter_feedback.add(variable_name, field_path, name, argument)
             self.variables[variable_name] = value
             variable = ast.VariableNode(name=ast.NameNode(value=variable_name))
             self.definitions.append(
@@ -903,7 +922,12 @@ class ReadCompiler:
             )
         return tuple(nodes)
 
-    def selection(self, output: Any, fields: Sequence[Any]) -> ast.SelectionSetNode:
+    def selection(
+        self,
+        output: Any,
+        fields: Sequence[Any],
+        field_path: tuple[str, ...] = (),
+    ) -> ast.SelectionSetNode:
         named = get_named_type(output)
         if not is_object_type(named):
             fail_read_contract(
@@ -1005,11 +1029,16 @@ class ReadCompiler:
                 not isinstance(nested, Sequence) or isinstance(nested, (str, bytes))
             ):
                 fail_read_contract("Nested fields must be a list.")
-            selection = self.selection(target, nested) if nested is not None else None
+            nested_path = (*field_path, name)
+            selection = (
+                self.selection(target, nested, nested_path)
+                if nested is not None
+                else None
+            )
             nodes.append(
                 ast.FieldNode(
                     name=ast.NameNode(value=name),
-                    arguments=self.arguments(field, arguments),
+                    arguments=self.arguments(field, arguments, nested_path),
                     selection_set=selection,
                 )
             )
@@ -1020,10 +1049,10 @@ class ReadCompiler:
     ) -> tuple[str, dict[str, Any]]:
         assert self.schema.query_type is not None
         root_field = self.schema.query_type.fields[root]
-        selection = self.selection(root_field.type, fields)
+        selection = self.selection(root_field.type, fields, (root,))
         field = ast.FieldNode(
             name=ast.NameNode(value=root),
-            arguments=self.arguments(root_field, arguments),
+            arguments=self.arguments(root_field, arguments, (root,)),
             selection_set=selection,
         )
         document = ast.DocumentNode(
@@ -1041,6 +1070,11 @@ class ReadCompiler:
             fail_read_contract("; ".join(error.message for error in errors))
         coerced = get_variable_values(self.schema, self.definitions, self.variables)
         if isinstance(coerced, list):
+            parameter_error = self.parameter_feedback.coercion_error(
+                coerced, self.variables
+            )
+            if parameter_error is not None:
+                raise parameter_error
             fail_read_contract("; ".join(error.message for error in coerced))
         return print_ast(document), self.variables
 
