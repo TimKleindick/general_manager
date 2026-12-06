@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v0.99.0 (2026-12-06)
+
+### Features
+
+- **chat**: Expose opt-in Sol and Terra Responses profiles
+  ([`6ed3e8b`](https://github.com/TimKleindick/general_manager/commit/6ed3e8ba5a309e2e22fd9fe449fba9e909ae2802))
+
+- **chat-eval**: Default to Sol planning and Terra execution
+  ([`8a82e4b`](https://github.com/TimKleindick/general_manager/commit/8a82e4b7c77c3d299f849dd4481d717ba50d97e6))
+
+
 ## v0.98.0 (2026-12-05)
 
 ### Bug Fixes
