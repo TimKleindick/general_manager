@@ -155,6 +155,14 @@ Timeout enforcement depends on the execution path:
 `GoogleProvider` is an alias of `GeminiProvider`. The OpenAI provider accepts a
 `base_url` for OpenAI-compatible services.
 
+The source-checkout Responses evaluation profile
+uses GPT-6.2 Sol (high) for planning and GPT-6.1 Terra (medium) for the other
+planned roles. It does not change installed app defaults or configured provider
+profiles. The built-in OpenAI provider uses Chat Completions; GPT-6.1 Terra
+[requires Responses for tool calling](https://developers.openai.com/api/docs/models/gpt-6.1-terra).
+Do not use the evaluation split as a drop-in replacement for a Chat Completions
+or Azure deployment.
+
 Each OpenAI completion owns its SDK client and response stream and closes them
 on completion, failure, cancellation, or early iterator closure. Client cleanup
 also runs if creating the response stream fails; cleanup preserves an existing
