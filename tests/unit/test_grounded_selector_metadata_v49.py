@@ -3,12 +3,17 @@
 import asyncio
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
 import json
 
 import pytest
 
 from general_manager.chat.planned import choice_context as choices
-from general_manager.chat.planned.evidence import EvidenceRecord, EvidenceStore
+from general_manager.chat.planned.evidence import (
+    EvidenceRecord,
+    EvidenceStore,
+    canonical_call_identity,
+)
 from general_manager.chat.planned.models import EvidenceRequirement, PlannedTask
 from general_manager.chat.planned.selector_question import (
     combine_questions,
@@ -56,6 +61,66 @@ def test_only_annotated_assistant_questions_receive_conversational_choice_bindin
     assert not choices.choice_questions(
         [messages[0], replace(messages[1], clarification_metadata=None), messages[2]]
     )
+
+
+def test_previous_version_two_id_choices_verify_but_cannot_be_created():
+    def digest(value):
+        return sha256(
+            json.dumps(
+                value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode()
+        ).hexdigest()
+
+    user_text = "Which part?"
+    question_text = 'Welchen Datensatz aus Part meinst du: "970", "620"?'
+    source = {
+        "evidence_id": "prior",
+        "task_id": "task_1",
+        "kind": "query",
+        "call_identity": canonical_call_identity(
+            "query", {"manager": "Part", "fields": ["id"]}
+        ),
+        "provenance": {"tool": "query", "manager": "Part"},
+        "payload": {
+            "data": [{"id": 970}, {"id": 620}],
+            "complete": True,
+            "total_count": 2,
+            "has_more": False,
+        },
+    }
+    selector = {
+        "language": "de",
+        "requirements": ["record_selector"],
+        "selector": {"evidence_id": "prior", "field": "id"},
+    }
+    entry = {
+        "selector": selector,
+        "source": source,
+        "source_sha256": digest(source),
+    }
+    metadata = {
+        "gm_clarification": {
+            "version": 2,
+            "kind": "record_selector",
+            "scope_user_text": user_text,
+            "question_sha256": digest(question_text),
+            "questions": [entry],
+        }
+    }
+    messages = [
+        Message("user", user_text),
+        Message("assistant", question_text, clarification_metadata=metadata),
+        Message("user", "The first one."),
+    ]
+    assert choices.choice_questions(messages)[0]["topic"] == "record_selector"
+    assert verify_selector_metadata(metadata, question_text, user_text) == digest(
+        [entry]
+    )
+    with pytest.raises(ValueError, match="readable labels"):
+        selector_question(user_text, selector, EvidenceRecord.create(**source))
+    source["payload"]["data"][0]["id"] = 999
+    with pytest.raises(ValueError, match="invalid grounded selector"):
+        verify_selector_metadata(metadata, question_text, user_text)
 
 
 @pytest.mark.parametrize(

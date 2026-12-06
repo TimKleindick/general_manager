@@ -70,7 +70,23 @@ def _invalid() -> NoReturn:
 def render_selector(
     value: object, records: Sequence[EvidenceRecord]
 ) -> tuple[str, tuple[str, ...]]:
-    """Validate the witness and derive every displayed candidate from its rows."""
+    """Render a new question, rejecting internal IDs as display labels."""
+    return _render_selector(value, records, allow_historical_ids=False)
+
+
+def replay_persisted_selector(
+    value: object, records: Sequence[EvidenceRecord]
+) -> tuple[str, tuple[str, ...]]:
+    """Reconstruct a historical question solely for verification, never for output."""
+    return _render_selector(value, records, allow_historical_ids=True)
+
+
+def _render_selector(
+    value: object,
+    records: Sequence[EvidenceRecord],
+    *,
+    allow_historical_ids: bool,
+) -> tuple[str, tuple[str, ...]]:
     if not isinstance(value, Mapping) or set(value) != {
         "language",
         "requirements",
@@ -88,7 +104,10 @@ def render_selector(
     ):
         _invalid()
     evidence_id, field = witness["evidence_id"], witness["field"]
-    if not isinstance(evidence_id, str) or field not in RECORD_LABEL_FIELDS:
+    historical_id = allow_historical_ids and field == "id"
+    if not isinstance(evidence_id, str) or (
+        field not in RECORD_LABEL_FIELDS and not historical_id
+    ):
         _invalid()
     record = next((item for item in records if item.evidence_id == evidence_id), None)
     if record is None or record.kind != "query":
@@ -134,6 +153,8 @@ def render_selector(
         if not isinstance(row, Mapping):
             _invalid()
         label = row.get(field)
+        if historical_id and type(label) is int:
+            label = str(label)
         if (
             not isinstance(label, str)
             or not label.strip()

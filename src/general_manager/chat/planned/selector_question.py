@@ -9,7 +9,10 @@ import json
 from typing import Any, NoReturn, cast
 
 from general_manager.chat.planned.evidence import EvidenceRecord
-from general_manager.chat.planned.selector_clarification import render_selector
+from general_manager.chat.planned.selector_clarification import (
+    render_selector,
+    replay_persisted_selector,
+)
 
 
 def _digest(value: object) -> str:
@@ -169,7 +172,7 @@ def verify_selector_metadata(metadata: object, text: str, user_text: str) -> str
         }
         if _digest(rebuilt) != _digest(source):
             _invalid()
-        answer, _ = render_selector(entry["selector"], (record,))
+        answer, _ = replay_persisted_selector(entry["selector"], (record,))
         answers.append(answer)
         sources.append(entry)
     if "\n".join(answers) != text:
