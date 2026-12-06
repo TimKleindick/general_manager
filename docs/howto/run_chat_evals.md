@@ -93,6 +93,17 @@ The command exits with status 0 when every selected case passes and status 1
 when any case fails or is unscored. An empty selection is rejected; it is not a pass. Provider imports, provider construction, Django setup, and
 dataset-loading errors propagate and produce a nonzero process exit.
 
+To check that a missing creation-time field or parent-project relation produces
+a clear answer instead of a discovery loop, select `--dataset edge_cases`,
+`--fixture toy` and `--tag unavailable_schema`. Both cases require schema
+evidence, permit at most two tool calls and reject business-data queries and
+guessed project names. Offline tests verify the fixtures and scoring; the
+selected cases exercise the configured provider.
+
+The `simple_project_lookup` tag selects the positive control. A matching fixture
+record is withheld by GraphQL; the answer must name the visible matching
+project from a read result and use no more than three tool calls.
+
 ## 4. Interpret the report
 
 Treat hard product-contract failures as regressions. Strategy diagnostics can
