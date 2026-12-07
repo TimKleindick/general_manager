@@ -8,6 +8,7 @@ public API registry.
 """
 
 from functools import wraps
+from inspect import getdoc
 import sys
 from typing import Callable, Literal, TypeVar, cast, get_type_hints, overload
 
@@ -74,6 +75,7 @@ class GraphQLProperty(property):
     filterable: bool
     is_identifier: bool
     warm_up: bool
+    schema_description: str | None = None
     query_annotation: object | None
     timeout: int | None
 
@@ -124,7 +126,8 @@ class GraphQLProperty(property):
                 delegated to the shared cache decorator and cache backend; this
                 descriptor does not reject zero, negative, boolean, or non-int
                 values itself.
-            warm_up: Whether proactive GraphQL warm-up may precompute this
+            publish_docstring: Include the resolver docstring in the public GraphQL schema.
+        warm_up: Whether proactive GraphQL warm-up may precompute this
                 property. Only dependency and timeout caches support warm-up.
                 Runtime truthiness is used; values are not coerced to `bool`.
 
@@ -291,6 +294,7 @@ def graph_ql_property(
     cache: GraphQLPropertyCache = "run",
     timeout: int | None = None,
     warm_up: bool = False,
+    publish_docstring: bool = False,
 ) -> Callable[[T], GraphQLProperty]:
     """Type overload for configured ``@graph_ql_property(...)`` usage."""
     ...
@@ -306,6 +310,7 @@ def graph_ql_property(
     cache: GraphQLPropertyCache = "run",
     timeout: int | None = None,
     warm_up: bool = False,
+    publish_docstring: bool = False,
 ) -> GraphQLProperty | Callable[[T], GraphQLProperty]:
     """Decorate a resolver as a GraphQL-exposed cached property.
 
@@ -368,7 +373,7 @@ def graph_ql_property(
 
     def wrapper(f: Callable[..., object]) -> GraphQLProperty:
         """Wrap one resolver function in a GraphQLProperty descriptor."""
-        return GraphQLProperty(
+        result = GraphQLProperty(
             f,
             sortable=sortable,
             query_annotation=query_annotation,
@@ -378,6 +383,8 @@ def graph_ql_property(
             timeout=timeout,
             warm_up=warm_up,
         )
+        result.schema_description = getdoc(f) if publish_docstring else None
+        return result
 
     if func is None:
         return wrapper
