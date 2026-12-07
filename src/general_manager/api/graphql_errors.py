@@ -287,8 +287,17 @@ class MeasurementType(ObjectType):
     precision. ``unit`` is the measurement's GeneralManager public unit string.
     """
 
-    value = Float()
-    unit = String()
+    value = Float(
+        description=(
+            "Numeric magnitude in the returned unit, converted to the target unit "
+            "when requested. Floating-point output may lose decimal precision."
+        )
+    )
+    unit = String(
+        description=(
+            "Unit of the returned magnitude, such as kilogram, count, or dimensionless."
+        )
+    )
 
 
 class MeasurementScalar(Scalar):
@@ -314,6 +323,12 @@ class MeasurementScalar(Scalar):
     returns ``Measurement | None``; other literal nodes return ``None`` so
     Graphene can treat the literal as invalid.
     """
+
+    class Meta:
+        description = (
+            "Measurement as a string, such as '12 kg'. A number without a unit "
+            "is dimensionless."
+        )
 
     @staticmethod
     def serialize(value: object) -> str:
@@ -382,31 +397,30 @@ class BigIntScalar(Scalar):
 
 
 class PageInfo(ObjectType):
-    """Pagination metadata returned by generated list/page GraphQL fields.
+    """Pagination metadata for generated lists and search results."""
 
-    This is a generated/internal Graphene object type and is not a stable public
-    import path. It may appear in generated schema/reference output because
-    generated page fields expose it, but callers should not import it directly.
-
-    ``total_count`` is counted after permission filters, client filters, excludes,
-    sorting, and grouping, but before slicing the current page when the resolver
-    has a complete local result. It is ``None`` when a partial request response
-    cannot prove an authorized global total. Out-of-range pages therefore return
-    empty ``items`` with the same known filtered ``total_count``.
-    ``current_page`` is 1-based and defaults to ``1`` when the client omits a
-    page argument. ``page_size`` is nullable and remains ``None`` when no explicit
-    page size was requested. ``total_pages`` is computed from ``page_size`` when
-    present; without ``page_size`` it is ``1`` for nonempty local results and
-    ``0`` for empty results. Unknown totals leave ``total_pages`` as ``None``.
-    Pagination argument validation belongs to generated field/resolver code, not
-    this metadata type. Public list and search pagination require positive
-    integer values.
-    """
-
-    total_count = Int(required=False)
-    page_size = Int(required=False)
-    current_page = Int(required=True)
-    total_pages = Int(required=False)
+    total_count = Int(
+        required=False,
+        description=(
+            "Total visible items (or groups) after filtering, before pagination. "
+            "Null if the total cannot be determined."
+        ),
+    )
+    page_size = Int(
+        required=False,
+        description="Effective maximum items per page; null for an unpaginated list.",
+    )
+    current_page = Int(
+        required=True,
+        description="Requested page number, starting at 1. Defaults to 1.",
+    )
+    total_pages = Int(
+        required=False,
+        description=(
+            "Number of pages across the result, or null if the total is unknown. "
+            "An empty result has zero pages; an unpaginated nonempty result has one."
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------

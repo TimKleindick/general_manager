@@ -734,6 +734,7 @@ class Input(Generic[INPUT_TYPE]):
         step: int = 1,
         depends_on: list[str] | None = None,
         required: bool = True,
+        description: str | None = None,
     ) -> "Input[type[date]]":
         """Create a date input backed by a structured date range domain.
 
@@ -779,6 +780,7 @@ class Input(Generic[INPUT_TYPE]):
                 possible_values=domain_or_builder,
                 depends_on=resolved_depends_on,
                 required=required,
+                description=description,
                 normalizer=(
                     None
                     if frequency == "day"

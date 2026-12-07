@@ -51,7 +51,12 @@ if TYPE_CHECKING:
         """Typed stand-in for Graphene's untyped enum base."""
 
         @classmethod
-        def from_enum(cls, enum: type[StoredFileStatus]) -> type[Enum]: ...
+        def from_enum(
+            cls,
+            enum: type[StoredFileStatus],
+            *,
+            description: Callable[[StoredFileStatus | None], str | None],
+        ) -> type[Enum]: ...
 
     class Field(_GrapheneMountedType): ...
 
@@ -88,7 +93,10 @@ class _EmptyUploadTokenError(ValueError):
 
 
 class UploadToken(Scalar):
-    """Opaque upload token accepted by generated and opted-in custom mutations."""
+    """Opaque token issued by beginFileUpload for an enabled file mutation.
+
+    Transfer the file bytes before submitting the token to the mutation.
+    """
 
     @staticmethod
     def serialize(value: object) -> str:
@@ -113,7 +121,17 @@ class UploadToken(Scalar):
         return value
 
 
-StoredFileStatusEnum = Enum.from_enum(StoredFileStatus)
+StoredFileStatusEnum = Enum.from_enum(
+    StoredFileStatus,
+    description={
+        None: "Availability of a stored file.",
+        StoredFileStatus.AVAILABLE: (
+            "The file is available. A download URL may still be unavailable."
+        ),
+        StoredFileStatus.PROCESSING: "The upload is still being finalized.",
+        StoredFileStatus.FAILED: "The file is unavailable or upload finalization failed.",
+    }.get,
+)
 
 _DOWNLOAD_CAPABILITY_SALT = "general_manager.uploads.private-download.v1"
 _DOWNLOAD_CACHE_ATTRIBUTE = "_general_manager_stored_file_cache"
@@ -762,18 +780,43 @@ def create_stored_file_value(
 class StoredFile(ObjectType):
     """Client-visible metadata for a stored file."""
 
-    name = String(required=True)
-    original_name = String(required=True)
-    size = BigIntScalar()
-    content_type = String()
-    checksum = String()
-    download_url = String()
-    expires_at = DateTime()
-    status = Field(StoredFileStatusEnum, required=True)
+    name = String(
+        required=True, description="File name without any directory components."
+    )
+    original_name = String(
+        required=True,
+        description="Original file name when known, otherwise the available basename.",
+    )
+    size = BigIntScalar(
+        description="File size in bytes as an integer string, or null if unavailable."
+    )
+    content_type = String(
+        description=(
+            "MIME type, verified when available and otherwise inferred from the "
+            "file name. Null when unknown."
+        )
+    )
+    checksum = String(
+        description="Verified SHA-256 checksum as lowercase hex, or null if unavailable."
+    )
+    download_url = String(
+        description=(
+            "URL for downloading the file, or null when unavailable. Private URLs "
+            "are temporary."
+        )
+    )
+    expires_at = DateTime(
+        description="Expiry of a private download URL; null for public or absent URLs."
+    )
+    status = Field(
+        StoredFileStatusEnum,
+        required=True,
+        description="Whether the file is available, still processing, or unavailable.",
+    )
 
 
 class StoredImage(StoredFile):
     """Stored-file metadata with optional image dimensions."""
 
-    width = Int()
-    height = Int()
+    width = Int(description="Verified image width in pixels, or null if unavailable.")
+    height = Int(description="Verified image height in pixels, or null if unavailable.")
