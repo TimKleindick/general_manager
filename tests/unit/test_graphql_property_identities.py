@@ -153,3 +153,15 @@ def test_identity_property_override_keeps_id_filters_without_attribute_authority
     assert filter_type._meta.fields["key__in"].type.of_type is graphene.ID
     assert "key" not in filter_type._general_manager_filter_contracts
     assert "key__in" not in filter_type._general_manager_filter_contracts
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_plain_property_docstring_is_public_only_when_requested(published):
+    @graph_ql_property(publish_docstring=published)
+    def metric(_instance) -> int:
+        """Count of confirmed readings."""
+        return 7
+
+    assert metric.__doc__ == "Count of confirmed readings."
+    description = generate_property_type(metric)._meta.fields["key"].description
+    assert description == ("Count of confirmed readings." if published else None)

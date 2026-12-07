@@ -890,6 +890,13 @@ def create_filter_options(
             effective_attr_info,
         ):
             if value is not None:
+                description = getattr(input_field, "description", None)
+                if (
+                    key in {attr_name, f"{attr_name}__exact"}
+                    and description
+                    and isinstance(value, graphene.Scalar)
+                ):
+                    value.kwargs["description"] = description
                 filter_fields[key] = value
                 filter_contracts[key] = {
                     "source": "interface_filter",

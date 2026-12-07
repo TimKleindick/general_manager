@@ -169,6 +169,7 @@ def build_identification_arguments(
             arguments[name] = graphene.Argument(
                 graphene.List(graphene.NonNull(scalar)) if is_collection else scalar,
                 required=required,
+                description=getattr(input_field, "description", None),
             )
     return arguments
 

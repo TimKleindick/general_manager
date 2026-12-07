@@ -10,7 +10,7 @@ INSTRUCTION = (
     "Inspect the manager's own compact overview first. observed_sources points only to "
     "current same-task observations in task_evidence; it is not a completed requirement. "
     "Use the overview's output_fields and root-specific scalar_filter_types for simple "
-    "queries. Do not fetch duplicate definitions unless a declared detail requirement needs "
+    "queries; follow any filter_descriptions for their argument values. Do not fetch duplicate definitions unless a declared detail requirement needs "
     "them. For actual query and calculation paths select only missing object/input/enum definitions named by that "
     "manager's observed type_manifest. Before binding, discover every required "
     "next-hop input/enum/object name with targeted detail reads at that same snapshot; "

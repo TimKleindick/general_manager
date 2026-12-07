@@ -62,7 +62,7 @@ def role_messages(role):
         ("planner", "57e9a5da5d3ef011c281a05974a277ca4ebc102ea5b57ab38be0807872999205"),
         (
             "executor",
-            "fa4ae4d39b49d04f36879a2822f2a11ea71006ee1310ae16a43cde6202fc384e",
+            "82a2fed659f22a4af9ffde9465f095e400a0d26fedd090c989d6d7d5450b53e8",
         ),
         (
             "synthesis",
@@ -72,10 +72,19 @@ def role_messages(role):
 )
 def test_role_system_instructions_match_reviewed_contract(role, expected_digest):
     # The scalar-schema A/B at b75c0ab7 predates the readable-label policy.
-    # This pins readable labels and the executor's targeted parameter guidance. The hash
-    # itself is not a live model evaluation. Application context is not hashed.
+    # Pin readable labels and targeted guidance for schema parameter and filter
+    # descriptions. This does not substitute for a live evaluation.
     messages = role_messages(role)
     systems = [message.content for message in messages if message.role == "system"]
     assert systems.count(APPLICATION) == 1
     instructions = [text for text in systems if text != APPLICATION]
     assert sha256("\n".join(instructions).encode()).hexdigest() == expected_digest
+
+
+def test_executor_mentions_local_filter_descriptions():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("executor")
+        if message.role == "system"
+    )
+    assert "follow any filter_descriptions for their argument values" in instructions
