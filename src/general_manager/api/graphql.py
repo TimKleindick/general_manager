@@ -45,6 +45,7 @@ from general_manager.api.graphql_descriptions import (
     declared_field_description,
 )
 from general_manager.interface.requests import RequestNotFoundError
+from general_manager.manager.input import CalculationParameter
 from general_manager.manager.meta import AttributeEvaluationError
 from django.db import DEFAULT_DB_ALIAS, models, transaction
 from django.utils.module_loading import import_string
@@ -1156,9 +1157,13 @@ class GraphQL:
             description = declared_field_description(generalManagerClass, field_name)
             if not description:
                 source = properties.get(field_name) or input_fields.get(field_name)
-                description = getattr(source, "schema_description", None) or getattr(
-                    source, "description", None
-                )
+                description = getattr(source, "schema_description", None)
+                if isinstance(source, CalculationParameter):
+                    description = (
+                        description or "The parameter value used for this calculation."
+                    )
+                else:
+                    description = description or getattr(source, "description", None)
             if isinstance(description, str):
                 attach_description(field, description)
 
