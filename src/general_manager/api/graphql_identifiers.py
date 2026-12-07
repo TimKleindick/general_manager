@@ -10,6 +10,7 @@ from uuid import UUID
 import graphene
 from django.db import models
 
+from general_manager.api.graphql_descriptions import attach_description
 from general_manager.api.graphql_errors import (
     GrapheneBaseTypeClass,
     map_field_to_graphene_base_type,
@@ -105,8 +106,8 @@ def build_identification_arguments(
             # references. Import lazily after GraphQL startup to avoid a cycle.
             from general_manager.api.mutation import (
                 _build_manager_argument_field,
-                _uses_single_id_input,
                 _get_or_create_manager_input_type,
+                _uses_single_id_input,
             )
 
             if is_collection:
@@ -118,17 +119,29 @@ def build_identification_arguments(
                 arguments[f"{name}_id"] = graphene.Argument(
                     graphene.List(graphene.NonNull(reference)), required=required
                 )
+                attach_description(
+                    arguments[f"{name}_id"], getattr(input_field, "description", None)
+                )
                 continue
             arguments[f"{name}_id"] = (
                 graphene.Argument(graphene.ID, required=required)
                 if _uses_single_id_input(manager_type)
                 else _build_manager_argument_field(manager_type, required=required)
             )
+            attach_description(
+                arguments[f"{name}_id"], getattr(input_field, "description", None)
+            )
         else:
             scalar = map_identification_scalar(manager_class, name, element_type)
             arguments[name] = graphene.Argument(
                 graphene.List(graphene.NonNull(scalar)) if is_collection else scalar,
                 required=required,
+                description=getattr(input_field, "description", None)
+                or (
+                    "Identifier of the record to return."
+                    if is_orm_id or scalar is graphene.ID
+                    else None
+                ),
             )
     return arguments
 

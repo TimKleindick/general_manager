@@ -36,6 +36,10 @@ from general_manager.api.graphql import GraphQL
 from general_manager.api.graphql_calculation_parameters import (
     public_parameter_contracts,
 )
+from general_manager.api.graphql_descriptions import (
+    FILTER_OPERATION_DESCRIPTIONS,
+    UNIT_ARGUMENT_DESCRIPTION,
+)
 from general_manager.chat.query_parameter_feedback import QueryParameterFeedback
 from general_manager.api.graphql_filter_contract import (
     public_filter_contracts,
@@ -49,6 +53,28 @@ from general_manager.interface.unit_contract import (
 
 CONTRACT_VERSION = 2
 INSPECTION_VERSION = 3
+
+# These conventions remain on the GraphQL API for humans and generated clients.
+# The chat contract already carries their names and executable predicate/shape.
+_GENERIC_ARGUMENT_DESCRIPTIONS = frozenset(
+    (
+        *FILTER_OPERATION_DESCRIPTIONS.values(),
+        UNIT_ARGUMENT_DESCRIPTION,
+        "Values supplied to each selected calculation, not record filters.",
+        "Page number to return, starting at 1.",
+        "Maximum number of records on this page.",
+        "Keep records that match these predicates.",
+        "Omit records that match these predicates.",
+        "Sort records in the order of the supplied sort keys.",
+        "Include inactive records when permitted.",
+        "Sort groups by the supplied group or aggregate fields.",
+        "Field paths used as grouping keys.",
+        "Field used as the sort key.",
+        "Ascending or descending order; defaults to ascending.",
+        "At least one related record matches.",
+        "No related record matches.",
+    )
+)
 
 
 @dataclass(frozen=True)
@@ -307,6 +333,19 @@ def _relations(
     return relations
 
 
+def _can_discover_list(manager: object) -> bool:
+    """A native calculation list cannot enumerate required, unbounded inputs."""
+    interface = getattr(manager, "Interface", None)
+    if getattr(interface, "_interface_type", None) != "calculation":
+        return True
+    assert interface is not None
+    return not any(
+        field.required and field.possible_values is None and not field.is_collection
+        for name, field in interface.input_fields.items()
+        if name not in interface.parameter_fields
+    )
+
+
 def _build_index(
     schema: GraphQLSchema,
     registry: Mapping[str, Any],
@@ -329,9 +368,16 @@ def _build_index(
             continue
         if _hidden_type(output, manager_types, visibility):
             continue
+        model = registry.get(manager)
+        can_discover_list = _can_discover_list(model)
         roots = []
         filters: set[str] = set()
         for name, field in roots_by_output.get(id(output), ()):
+            if not can_discover_list:
+                from general_manager.api.graphql_resolvers import root_population_owner
+
+                if root_population_owner(field.resolve) is model:
+                    continue
             roots.append(name)
             filter_key = argument_name(field, "filter")
             filter_arg = field.args.get(filter_key) if filter_key else None
@@ -426,7 +472,10 @@ def _argument_info(argument: Any) -> dict[str, Any]:
 
 def _serialize_argument_info(argument: Any) -> dict[str, Any]:
     result: dict[str, Any] = {"type": str(argument.type)}
-    if argument.description:
+    if (
+        argument.description
+        and argument.description not in _GENERIC_ARGUMENT_DESCRIPTIONS
+    ):
         result["description"] = argument.description
     if argument.default_value is not Undefined:
         default_ast = ast_from_value(argument.default_value, argument.type)
@@ -824,7 +873,7 @@ def _manager_contract(
                     if is_input_object_type(named)
                     else {"type": str(field.type)}
                 )
-                if field.description:
+                if field.description and not is_input_object_type(named):
                     fields[name]["description"] = field.description
                 if not is_input_object_type(named):
                     unit = getattr(field, "_contract_unit_info", None)

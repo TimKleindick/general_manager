@@ -246,3 +246,36 @@ def test_dispatch_rejects_invalid_selectors_without_full_or_partial_fallback(
     result = execute_chat_tool("get_manager_schema", {"manager": "Part", **args}, None)
     assert result["status"] == "error"
     assert set(result) == {"status", "code"}
+
+
+def test_filter_descriptions_are_local_to_the_selected_root(exposed_schema):
+    schema, _ = exposed_schema
+    schema.get_type("PartFilter").fields["code"].description = "Exact reference code."
+    contract.clear_contract_cache()
+
+    overview = inspect_manager_schema("Part")
+    assert overview["filter_descriptions"] == {
+        "partList": {"code": "Exact reference code."}
+    }
+    assert "filter_descriptions" not in inspect_manager_schema("Other")
+
+
+def test_unbounded_input_does_not_hide_custom_list_roots(exposed_schema, monkeypatch):
+    schema, _ = exposed_schema
+    manager = GraphQL.manager_registry["Part"]
+    generated = schema.query_type.fields["partList"]
+    marker = object()
+    generated.resolve = marker
+    schema.query_type.fields["customPartList"] = type(generated)(
+        generated.type, args=generated.args
+    )
+    monkeypatch.setattr(
+        contract, "_can_discover_list", lambda item: item is not manager
+    )
+    monkeypatch.setattr(
+        "general_manager.api.graphql_resolvers.root_population_owner",
+        lambda resolver: manager if resolver is marker else None,
+    )
+    contract.clear_contract_cache()
+
+    assert inspect_manager_schema("Part")["roots"] == ["customPartList"]

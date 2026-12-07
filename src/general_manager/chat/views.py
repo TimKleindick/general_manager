@@ -27,6 +27,7 @@ from general_manager.chat.models import (
     create_pending_confirmation,
 )
 from general_manager.chat.planned.config import get_planned_chat_settings
+from general_manager.chat.planned.events import planned_progress_event
 from general_manager.chat.planned.scheduler import (
     SchedulerCallbacks,
     iter_planned_read_events,
@@ -735,6 +736,9 @@ async def _iter_prepared_message_events(
     planned_settings = prepared.planned_settings or get_planned_chat_settings()
 
     callbacks = SchedulerCallbacks(enforce_rate_limit=enforce_chat_rate_limit)
+    include_progress = transport == "sse"
+    if include_progress:
+        yield planned_progress_event("planning")
     planned_turn = await prepare_planned_turn(
         prepared.user_text
         or next(
@@ -778,6 +782,7 @@ async def _iter_prepared_message_events(
         conversation=prepared.conversation,
         messages=prepared.messages,
         callbacks=callbacks,
+        include_progress=include_progress,
     ):
         yield event
 

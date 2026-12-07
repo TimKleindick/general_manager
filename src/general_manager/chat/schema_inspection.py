@@ -6,6 +6,7 @@ from collections.abc import Mapping
 import re
 from typing import Any, NoReturn
 
+from general_manager.api.graphql_descriptions import FILTER_OPERATION_DESCRIPTIONS
 from general_manager.chat.graphql_contract import (
     capture_manager_contract,
     INSPECTION_VERSION,
@@ -92,6 +93,26 @@ def _scalar_filter_types(full: Mapping[str, Any]) -> dict[str, dict[str, str]]:
     return dict(sorted(result.items()))
 
 
+def _documented_filters(
+    full: Mapping[str, Any], scalar_filters: Mapping[str, Mapping[str, str]]
+) -> dict[str, dict[str, str]]:
+    """Surface authored filter descriptions without expanding input types."""
+    result: dict[str, dict[str, str]] = {}
+    for root, fields in scalar_filters.items():
+        argument = full["root_fields"][root]["arguments"]["filter"]
+        definition = full["types"][argument["type"].removesuffix("!")]
+        documented = {
+            field: description
+            for field in fields
+            if (description := definition["fields"][field].get("description"))
+            and description not in FILTER_OPERATION_DESCRIPTIONS.values()
+            and "_" not in field
+        }
+        if documented:
+            result[root] = documented
+    return result
+
+
 def inspect_manager_schema(
     manager: str,
     *,
@@ -154,6 +175,7 @@ def inspect_manager_schema(
     output_fields = full["types"][full["type"]]["fields"]
     relation_types = _relation_types(full)
     scalar_filter_types = _scalar_filter_types(full)
+    filter_descriptions = _documented_filters(full, scalar_filter_types)
     names = {full["type"]}
     names.update(_field_references(full["root_fields"]))
     names.update(_field_references(output_fields))
@@ -171,6 +193,7 @@ def inspect_manager_schema(
         "type_manifest": _manifest(full, names),
         **({"relation_types": relation_types} if relation_types else {}),
         **({"scalar_filter_types": scalar_filter_types} if scalar_filter_types else {}),
+        **({"filter_descriptions": filter_descriptions} if filter_descriptions else {}),
     }
 
 

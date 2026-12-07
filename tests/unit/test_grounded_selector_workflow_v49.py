@@ -244,8 +244,13 @@ def test_question_persistence_failure_never_emits_question_or_false_done(
         run_sync=run_sync,
     )
     runner.callbacks = callbacks
+
+    def use_fixture_runner(*_args, include_progress):
+        runner.include_progress = include_progress
+        return runner
+
     monkeypatch.setattr(
-        "general_manager.chat.planned.scheduler._Runner", lambda *_: runner
+        "general_manager.chat.planned.scheduler._Runner", use_fixture_runner
     )
     monkeypatch.setattr(
         "general_manager.chat.planned.scheduler.emit_planned_audit_event",
@@ -253,27 +258,31 @@ def test_question_persistence_failure_never_emits_question_or_false_done(
     )
     _record_rounds(monkeypatch, [action()])
 
-    async def run():
-        return [
-            event
-            async for event in iter_planned_read_events(
-                runner.prepared,
-                scope={},
-                conversation=object(),
-                messages=[],
-                callbacks=callbacks,
-                clock=lambda: 0.0,
-            )
-        ]
+    events = []
 
+    async def run():
+        async for event in iter_planned_read_events(
+            runner.prepared,
+            scope={},
+            conversation=object(),
+            messages=[],
+            callbacks=callbacks,
+            clock=lambda: 0.0,
+            include_progress=True,
+        ):
+            events.append(event)
+
+    checking = {"type": "progress", "phase": "checking_data"}
     if failure is asyncio.CancelledError:
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(run())
+        assert events == [checking]
     else:
-        events = asyncio.run(run())
-        assert events[-1]["type"] == "error"
-        assert events[-1]["code"] == "provider_failed"
-        assert all(event["type"] not in ("text_chunk", "done") for event in events)
+        asyncio.run(run())
+        progress, terminal_error = events
+        assert progress == checking
+        assert terminal_error["type"] == "error"
+        assert terminal_error["code"] == "provider_failed"
         terminal = [payload for kind, payload in audits if kind == "terminal"]
         assert terminal == [
             {
@@ -282,7 +291,7 @@ def test_question_persistence_failure_never_emits_question_or_false_done(
                 "reason_origin": "scheduler",
             }
         ]
-        assert "PRIVATE PERSISTENCE DETAIL" not in json.dumps(events)
+    assert "PRIVATE PERSISTENCE DETAIL" not in json.dumps(events)
     assert len(saved) == 1
     assert saved[0]["tool_result"]["gm_clarification"]["version"] == 2
     assert runner.result().coverage.resolved == 0
