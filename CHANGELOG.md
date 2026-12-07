@@ -2,6 +2,27 @@
 
 <!-- version list -->
 
+## v0.100.0 (2026-12-07)
+
+### Bug Fixes
+
+- **chat**: Use readable record labels instead of internal IDs
+  ([`2d4d0e6`](https://github.com/TimKleindick/general_manager/commit/2d4d0e65f3ad621ee8ee2b356171afc60959d9be))
+
+- **chat**: Verify historical record selectors without creating ID choices
+  ([`f547709`](https://github.com/TimKleindick/general_manager/commit/f547709867f2946d33b74ac7fea2526cea98d5a8))
+
+### Features
+
+- **chat**: Expose calculation parameter contracts
+  ([`97943e4`](https://github.com/TimKleindick/general_manager/commit/97943e40f6f65aff2ebec23cd0a4da801f2d1c15))
+
+### Testing
+
+- **chat**: Pin targeted parameter guidance with readable labels
+  ([`0cb33de`](https://github.com/TimKleindick/general_manager/commit/0cb33de9b7578bc662e01dc92441fa52664768e2))
+
+
 ## v0.99.0 (2026-12-06)
 
 ### Features
