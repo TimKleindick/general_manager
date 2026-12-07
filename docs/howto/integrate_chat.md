@@ -74,12 +74,22 @@ Reconnect establishes a transport; it does not resume the old scheduler.
 
 | Event | Client action |
 | --- | --- |
-| `tool_call` | Optionally show server-side work; preserve call/task IDs for diagnosis. |
+| `progress` | In SSE, replace the current work status; clear it when the turn ends. |
+| `tool_call` | Preserve call/task IDs for diagnosis. Do not infer retrieval progress from a tool declaration. |
 | `tool_result` | Match by call ID; never infer task completion from success alone. |
 | `text_chunk` | Append answer/question text. |
 | `confirm_mutation` | Present exact proposed mutation/input and obtain a user decision. |
 | `done` | Finish the turn, inspect usage and `orchestration` coverage/unresolved reasons. |
 | `error` | Finish the failed turn and show its stable public message/code. |
+
+SSE progress frames contain a `phase`: `planning`, `checking_data`,
+`retrieving_data`, or `formulating_answer`. Retrieval surrounds an admitted
+query dispatch rather than a cached tool result, so it may repeat within a turn.
+A retrieval frame can include a schema-verified `manager` name. Applications
+with a public browser boundary should map names through their own display
+allowlist and otherwise show a generic retrieval label. Progress does not
+contain plans, tool arguments, data, or model reasoning and is not an indication
+that records were found. No additional model call is made for progress.
 
 A partial `done` can carry a useful answer with unresolved tasks. A rendered
 record-choice question may report `clarification_required` and zero resolved

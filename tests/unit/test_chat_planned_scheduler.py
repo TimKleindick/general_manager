@@ -418,6 +418,59 @@ def test_duplicate_query_consumes_a_round_but_executes_once() -> None:
     assert events[1]["result"] == events[3]["result"]
 
 
+def test_progress_tracks_real_queries_and_answer_synthesis(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "general_manager.chat.planned.cross_query.capture_query_schema_witness",
+        lambda manager: {manager: "captured"},
+    )
+    _Executor.responses_by_task = {}
+    _Executor.responses = [
+        ToolCallEvent("first", "query", {"manager": "PartManager", "fields": ["name"]}),
+        ToolCallEvent(
+            "cached", "query", {"fields": ["name"], "manager": "PartManager"}
+        ),
+        ToolCallEvent("new", "query", {"manager": "OtherManager", "fields": ["name"]}),
+        {"action": "complete", "evidence_ids": ["task_1:query:1"]},
+        {"answer": "No parts found.", "evidence_ids": ["task_1:query:1"]},
+    ]
+    calls: list[str] = []
+
+    def execute(_name, args, _context):
+        calls.append(args["manager"])
+        return {"status": "success", "data": []}
+
+    prepared = PreparedPlannedTurn.for_plan(
+        ValidatedPlan("read", (_task("task_1"),)), _settings(), user_text="show parts"
+    )
+    events = asyncio.run(
+        _collect(
+            iter_planned_read_events(
+                prepared,
+                scope={},
+                conversation=None,
+                messages=[],
+                callbacks=SchedulerCallbacks(execute_tool=execute),
+                include_progress=True,
+            )
+        )
+    )
+
+    assert calls == ["PartManager", "OtherManager"]
+    assert [event for event in events if event["type"] == "progress"] == [
+        {"type": "progress", "phase": "checking_data"},
+        {"type": "progress", "phase": "retrieving_data", "manager": "PartManager"},
+        {"type": "progress", "phase": "checking_data"},
+        {"type": "progress", "phase": "retrieving_data", "manager": "OtherManager"},
+        {"type": "progress", "phase": "checking_data"},
+        {"type": "progress", "phase": "formulating_answer"},
+    ]
+    assert [event["type"] for event in events][-3:] == [
+        "progress",
+        "text_chunk",
+        "done",
+    ]
+
+
 def _dynamic_child(
     task_id: str, *, depends_on: list[str], target_requirement_id: str | None = None
 ) -> dict[str, object]:

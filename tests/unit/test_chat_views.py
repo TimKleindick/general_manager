@@ -1296,7 +1296,8 @@ class ChatViewHelperTests(SimpleTestCase):
                 request, transport="sse"
             )
 
-        assert [event["type"] for event in events] == [
+        assert events[0] == {"type": "progress", "phase": "planning"}
+        assert [event["type"] for event in events[1:]] == [
             "tool_call",
             "confirm_mutation",
         ]
