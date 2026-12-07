@@ -6,6 +6,7 @@ from collections.abc import Mapping
 import re
 from typing import Any, NoReturn
 
+from general_manager.api.graphql_descriptions import FILTER_OPERATION_DESCRIPTIONS
 from general_manager.chat.graphql_contract import (
     capture_manager_contract,
     INSPECTION_VERSION,
@@ -104,6 +105,8 @@ def _documented_filters(
             field: description
             for field in fields
             if (description := definition["fields"][field].get("description"))
+            and description not in FILTER_OPERATION_DESCRIPTIONS.values()
+            and "_" not in field
         }
         if documented:
             result[root] = documented

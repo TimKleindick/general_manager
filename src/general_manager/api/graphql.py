@@ -8,6 +8,8 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 import dataclasses
 import re
+from datetime import date, datetime, time
+from decimal import Decimal
 from time import perf_counter
 from types import UnionType
 from typing import (
@@ -37,6 +39,11 @@ from asgiref.sync import async_to_sync
 from channels.layers import BaseChannelLayer
 from django.core.exceptions import ObjectDoesNotExist
 
+from general_manager.api.graphql_descriptions import (
+    UNIT_ARGUMENT_DESCRIPTION,
+    attach_description,
+    declared_field_description,
+)
 from general_manager.interface.requests import RequestNotFoundError
 from general_manager.manager.meta import AttributeEvaluationError
 from django.db import DEFAULT_DB_ALIAS, models, transaction
@@ -568,6 +575,9 @@ class GraphQL:
                 is_identifier=is_identifier,
             )
             field = cast(graphene.Field, mapped.field)
+            attach_description(
+                field, declared_field_description(output_class, declared_field.name)
+            )
             field.resolver = create_output_field_resolver(
                 declared_field.name,
                 mapped.resolver_type,
@@ -577,7 +587,14 @@ class GraphQL:
         generated = type(
             generated_name,
             (graphene.ObjectType,),
-            {"__graphql_output_declaration__": output_class},
+            {
+                "__graphql_output_declaration__": output_class,
+                **(
+                    {"__doc__": output_class.__doc__}
+                    if output_class.__dict__.get("graphql_publish_docstring") is True
+                    else {}
+                ),
+            },
         )
         # Graphene reserves class attributes such as ``Meta`` and interprets
         # ``resolve_<field>`` attributes as resolver methods.  Mounting fields
@@ -1043,7 +1060,7 @@ class GraphQL:
                     mapped_type = mapped_type.of_type
                 fields[attr_name] = graphene.Field(
                     mapped_type,
-                    target_unit=graphene.String(),
+                    target_unit=graphene.String(description=UNIT_ARGUMENT_DESCRIPTION),
                 )
                 fields[f"resolve_{attr_name}"] = cls._create_resolver(
                     attr_name,
@@ -1134,14 +1151,16 @@ class GraphQL:
                 else cls._create_resolver(attr_name, resolved_type)
             )
 
-        for property_name, prop in interface_cls.get_graph_ql_properties().items():
-            description = getattr(prop, "schema_description", None)
-            if isinstance(description, str) and description:
-                field = fields[property_name]
-                if isinstance(field, graphene.Field):
-                    field.description = description
-                elif isinstance(field, (graphene.Scalar, graphene.List)):
-                    field.kwargs["description"] = description
+        properties = interface_cls.get_graph_ql_properties()
+        for field_name, field in fields.items():
+            description = declared_field_description(generalManagerClass, field_name)
+            if not description:
+                source = properties.get(field_name) or input_fields.get(field_name)
+                description = getattr(source, "schema_description", None) or getattr(
+                    source, "description", None
+                )
+            if isinstance(description, str):
+                attach_description(field, description)
 
         capability_declarations = get_graphql_capabilities(generalManagerClass)
         if capability_declarations:
@@ -1149,7 +1168,11 @@ class GraphQL:
                 generalManagerClass,
                 capability_declarations,
             )
-            fields["capabilities"] = graphene.Field(capability_type, required=True)
+            fields["capabilities"] = graphene.Field(
+                capability_type,
+                required=True,
+                description="Capabilities available for this record to the current requester.",
+            )
 
             def resolve_capabilities(
                 manager_instance: GeneralManager,
@@ -1520,24 +1543,15 @@ class GraphQL:
             field_type = manager_type
 
         if safe_issubclass(field_type, Measurement):
-            return graphene.Field(MeasurementType, target_unit=graphene.String())
+            return graphene.Field(
+                MeasurementType,
+                target_unit=graphene.String(description=UNIT_ARGUMENT_DESCRIPTION),
+            )
         elif safe_issubclass(field_type, GeneralManager):
             if field_name.endswith("_list"):
-                attributes: GraphQLFieldMap = {
-                    "page": graphene.Int(),
-                    "page_size": graphene.Int(),
-                }
-                attributes.update(GraphQL._calculation_parameter_arguments(field_type))
-                filter_options = GraphQL._create_filter_options(field_type)
-                if filter_options:
-                    attributes["filter"] = graphene.Argument(filter_options)
-                    attributes["exclude"] = graphene.Argument(filter_options)
-
-                ordering_types = GraphQL._ordering_types(field_type, scope="Relation")
-                if ordering_types:
-                    attributes["order_by"] = graphene.Argument(
-                        graphene.List(graphene.NonNull(ordering_types.input_type))
-                    )
+                attributes = GraphQL._list_arguments(
+                    field_type, include_inactive=False, scope="Relation"
+                )
                 # Share the root page for this item type, rather than aliasing
                 # a reference manager XType with the root page of manager X.
                 page_type = GraphQL._get_or_create_page_type(
@@ -1892,8 +1906,16 @@ class GraphQL:
                 page_type_name,
                 (graphene.ObjectType,),
                 {
-                    "items": graphene.List(item_type, required=True),
-                    "pageInfo": graphene.Field(PageInfo, required=True),
+                    "items": graphene.List(
+                        item_type,
+                        required=True,
+                        description="Records on the current page.",
+                    ),
+                    "pageInfo": graphene.Field(
+                        PageInfo,
+                        required=True,
+                        description="Pagination information for these records.",
+                    ),
                 },
             )
         return cls._page_type_registry[page_type_name]
@@ -1914,8 +1936,13 @@ class GraphQL:
                 "items": graphene.List(
                     lambda: cls._get_or_create_group_type(general_manager_class),
                     required=True,
+                    description="Groups on the current page.",
                 ),
-                "pageInfo": graphene.Field(PageInfo, required=True),
+                "pageInfo": graphene.Field(
+                    PageInfo,
+                    required=True,
+                    description="Pagination information for these groups.",
+                ),
             },
         )
         cast(Any, page_type)._general_manager_group_owner = general_manager_class
@@ -2114,6 +2141,63 @@ class GraphQL:
                 field_name, cast(type, raw_hint)
             )
 
+        ordinary_fields = cls.graphql_type_registry[name]._meta.fields
+        attrs = general_manager_class.Interface.get_attribute_types()
+        props = general_manager_class.Interface.get_graph_ql_properties()
+        from general_manager.manager.group_manager import group_sum_value_type
+
+        for field_name, field in fields.items():
+            if field_name.startswith("resolve_"):
+                continue
+            if field_name.endswith("_groups"):
+                summary = (
+                    "Grouped results from related records represented by this group."
+                )
+            elif (
+                field_name.endswith("_list")
+                and field_name not in attrs
+                and field_name not in props
+            ):
+                summary = "Page of related records represented by this group."
+            else:
+                attribute = attrs.get(field_name)
+                prop = props.get(field_name)
+                annotation = (
+                    attribute.get("type")
+                    if attribute is not None
+                    else getattr(prop, "graphql_type_hint", None)
+                )
+                value_type = group_sum_value_type(annotation)
+                if attribute and attribute.get("orm_field_kind") in {"file", "image"}:
+                    summary = (
+                        "Selecting file content or metadata on a group is unsupported."
+                    )
+                elif field_name == "id":
+                    summary = "The record ID when used as a group key; otherwise null."
+                elif safe_issubclass(value_type, (GeneralManager, Bucket)):
+                    summary = "Related records represented by the group, with identical records combined."
+                elif safe_issubclass(value_type, bool):
+                    summary = "The key value when grouped by this field; otherwise true if any member has a true value."
+                elif safe_issubclass(value_type, (int, float, Decimal, Measurement)):
+                    summary = "The key value when grouped by this field; otherwise the sum of non-null values."
+                elif safe_issubclass(value_type, (date, datetime, time)):
+                    summary = "The key value when grouped by this field; otherwise the latest non-null value."
+                elif safe_issubclass(value_type, str):
+                    summary = "The key value when grouped by this field; otherwise distinct non-null values joined by commas."
+                elif safe_issubclass(value_type, list):
+                    summary = "List values concatenated across members of the group."
+                elif safe_issubclass(value_type, dict):
+                    summary = "Entries from group members merged, with later values replacing earlier values for the same key."
+                else:
+                    summary = "The grouping key when selected; no group aggregate is defined for this value type."
+            description = getattr(ordinary_fields.get(field_name), "description", None)
+            attach_description(
+                field,
+                f"{description.rstrip()} {summary}"
+                if isinstance(description, str)
+                else summary,
+            )
+
         group_type = type(f"{name}GroupType", (graphene.ObjectType,), fields)
         cast(Any, group_type)._general_manager_group_owner = general_manager_class
         cls._group_type_registry[name] = group_type
@@ -2169,7 +2253,8 @@ class GraphQL:
         manager_class: type[GeneralManager],
     ) -> GraphQLFieldMap:
         """Expose typed list-time arguments separately from result filters."""
-        parameters = getattr(manager_class.Interface, "parameter_fields", {})
+        interface = getattr(manager_class, "Interface", None)
+        parameters = getattr(interface, "parameter_fields", {})
         if not parameters:
             return {}
         parameter_input = type(
@@ -2187,7 +2272,9 @@ class GraphQL:
         register_parameter_input(parameter_input, manager_class, parameters)
         return {
             "parameters": graphene.Argument(
-                parameter_input, required=any(p.required for p in parameters.values())
+                parameter_input,
+                required=any(p.required for p in parameters.values()),
+                description="Values supplied to each selected calculation, not record filters.",
             )
         }
 
@@ -2202,22 +2289,31 @@ class GraphQL:
     ) -> GraphQLFieldMap:
         """Build pagination, filtering, and ordering controls for a list field."""
         arguments: GraphQLFieldMap = {
-            "page": graphene.Int(),
-            "page_size": graphene.Int(),
+            "page": graphene.Int(description="Page number to return, starting at 1."),
+            "page_size": graphene.Int(
+                description="Maximum number of records on this page."
+            ),
         }
         arguments.update(cls._calculation_parameter_arguments(general_manager_class))
         filter_options = cls._create_filter_options(general_manager_class)
         if filter_options:
-            arguments["filter"] = graphene.Argument(filter_options)
-            arguments["exclude"] = graphene.Argument(filter_options)
+            arguments["filter"] = graphene.Argument(
+                filter_options, description="Keep records that match these predicates."
+            )
+            arguments["exclude"] = graphene.Argument(
+                filter_options, description="Omit records that match these predicates."
+            )
         if include_ordering:
             ordering_types = cls._ordering_types(general_manager_class, scope=scope)
             if ordering_types:
                 arguments["order_by"] = graphene.Argument(
-                    graphene.List(graphene.NonNull(ordering_types.input_type))
+                    graphene.List(graphene.NonNull(ordering_types.input_type)),
+                    description="Sort records in the order of the supplied sort keys.",
                 )
         if include_inactive:
-            arguments["include_inactive"] = graphene.Boolean()
+            arguments["include_inactive"] = graphene.Boolean(
+                description="Include inactive records when permitted."
+            )
         return arguments
 
     @classmethod
@@ -2240,10 +2336,13 @@ class GraphQL:
             arguments.pop("order_by", None)
         else:
             arguments["order_by"] = graphene.Argument(
-                graphene.List(graphene.NonNull(ordering_types.input_type))
+                graphene.List(graphene.NonNull(ordering_types.input_type)),
+                description="Sort groups by the supplied group or aggregate fields.",
             )
         arguments["group_by"] = graphene.Argument(
-            graphene.List(graphene.NonNull(graphene.String)), required=True
+            graphene.List(graphene.NonNull(graphene.String)),
+            required=True,
+            description="Field paths used as grouping keys.",
         )
         return arguments
 
@@ -2323,7 +2422,11 @@ class GraphQL:
         page_type = cls._get_or_create_page_type(
             graphene_type.__name__ + "Page", graphene_type
         )
-        list_field = graphene.Field(page_type, **attributes)
+        list_field = graphene.Field(
+            page_type,
+            description=f"Page of {generalManagerClass.__name__} records matching the query and accessible to the requester.",
+            **attributes,
+        )
 
         def _all_items(
             _: object, include_inactive: bool
@@ -2346,6 +2449,7 @@ class GraphQL:
             group_field_name = f"{manager_field_name}_groups"
             cls._query_fields[group_field_name] = graphene.Field(
                 cls._get_or_create_group_page_type(generalManagerClass),
+                description=f"Page of matching {generalManagerClass.__name__} records grouped by the selected keys.",
                 **cls._group_list_arguments(
                     generalManagerClass,
                     include_inactive=supports_include_inactive,
@@ -2363,7 +2467,11 @@ class GraphQL:
         # resolver and field for the single item query
         item_field_name = manager_field_name
         identification_fields = cls._build_identification_arguments(generalManagerClass)
-        item_field = graphene.Field(graphene_type, **identification_fields)
+        item_field = graphene.Field(
+            graphene_type,
+            description=f"One {generalManagerClass.__name__} record by its identifiers, or null when unavailable to the requester.",
+            **identification_fields,
+        )
 
         def resolver(
             self: GeneralManager, info: GraphQLResolveInfo, **identification: object

@@ -28,6 +28,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from graphql import GraphQLError, GraphQLResolveInfo
 
+from general_manager.api.graphql_descriptions import declared_field_description
 from general_manager.api.graphql import GraphQL
 from general_manager.api.graphql_identifiers import map_identification_scalar
 from general_manager.api.graphql_output import (
@@ -540,7 +541,9 @@ def _get_or_create_value_input_type(
             or declared_field.default_factory is not MISSING
         )
         input_fields[name] = graphene.InputField(
-            mapped.type, required=not (mapped.nullable or has_default)
+            mapped.type,
+            required=not (mapped.nullable or has_default),
+            description=declared_field_description(declaration, name),
         )
         conversions[name] = mapped
         if mapped.nullable and not has_default:

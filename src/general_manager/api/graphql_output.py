@@ -13,6 +13,7 @@ from uuid import UUID
 
 import graphene
 
+from general_manager.api.graphql_descriptions import UNIT_ARGUMENT_DESCRIPTION
 from general_manager.api.graphql_resolvers import resolve_measurement_output
 from general_manager.api.graphql_type import GraphQLType
 from general_manager.manager.general_manager import GeneralManager
@@ -407,7 +408,9 @@ def _map_non_optional_annotation(
     )
     field_kwargs: dict[str, object] = {}
     if mapped.contains_measurement:
-        field_kwargs["target_unit"] = graphene.String()
+        field_kwargs["target_unit"] = graphene.String(
+            description=UNIT_ARGUMENT_DESCRIPTION
+        )
     return MappedGraphQLOutput(
         graphene.Field(mapped.graphene_type, required=required, **field_kwargs),
         mapped.resolver_type,

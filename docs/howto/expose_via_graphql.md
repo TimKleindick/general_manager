@@ -66,6 +66,14 @@ scalar input and `CalculationParameter(..., description="...", example=...)`
 for a calculation argument. Document field-specific behavior on that field,
 not in the application's global chat instructions.
 
+For a stored, generated, or nested value field, set
+`graphql_field_descriptions = MappingProxyType({"field_name": "Description."})`
+on the owning manager or `GraphQLType`, using the Python field name. An
+immutable class attribute does not add a data field for dataclasses or for
+consumers of manager annotations. When a calculation expends or limits a
+result differently from its manager's ordinary fields, describe that on the
+particular field or parameter rather than creating a global instruction.
+
 Write only information intended for GraphQL clients. Descriptions do not
 validate inputs, broaden the exposed schema, or grant access to data. Chat
 can read descriptions from the exposed manager's schema overview and
