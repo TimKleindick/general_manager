@@ -80,6 +80,7 @@ def test_false_setting_cannot_dispatch_a_read_to_legacy_loop(transport):
     )
 
     async def read(*args, **kwargs):
+        assert kwargs["include_progress"] is (transport == "sse")
         yield {"type": "text_chunk", "content": "Planned answer"}
 
     async def collect():
@@ -104,9 +105,11 @@ def test_false_setting_cannot_dispatch_a_read_to_legacy_loop(transport):
             side_effect=AssertionError("legacy read entered"),
         ),
     ):
-        assert asyncio.run(collect()) == [
-            {"type": "text_chunk", "content": "Planned answer"}
-        ]
+        expected = []
+        if transport == "sse":
+            expected.append({"type": "progress", "phase": "planning"})
+        expected.append({"type": "text_chunk", "content": "Planned answer"})
+        assert asyncio.run(collect()) == expected
         planner.assert_awaited_once()
 
 
