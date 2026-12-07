@@ -252,6 +252,11 @@ class TestCalculationParameters(GeneralManagerTransactionTestCase):
         )
         assert result["data"] == [{"totals": 6}]
 
+    def test_required_calculation_parameter_is_not_a_population_input(self) -> None:
+        from general_manager.chat.graphql_contract import _can_discover_list
+
+        assert _can_discover_list(self.Required)
+
     def test_metadata_does_not_expose_a_hidden_manager(self) -> None:
         assert (
             execute_chat_tool(
