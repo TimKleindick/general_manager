@@ -503,13 +503,16 @@ class ChatHttpTransportTests(TestCase):
             if line.startswith("data: ")
         ]
         assert http_payload["events"] == expected_events
-        assert sse_events == expected_events
+        assert sse_events == [
+            {"type": "progress", "phase": "planning"},
+            *expected_events,
+        ]
         assert http_payload["answer"] == "planned synthesis"
         assert "private-context-marker" not in json.dumps(http_payload) + sse_body
         assert "private-evidence-id" not in json.dumps(http_payload) + sse_body
         assert "completed_task_context" not in json.dumps(http_payload) + sse_body
         assert [event["type"] for event in sse_events][-2:] == ["text_chunk", "done"]
-        assert all("task_id" in event for event in sse_events[:2])
+        assert all("task_id" in event for event in sse_events[1:3])
 
     def test_planned_mutation_keeps_http_confirmation_transport_error(self) -> None:
         """Routing mutation plans to planned execution would skip the HTTP safeguard."""
@@ -733,13 +736,18 @@ class ChatHttpTransportTests(TestCase):
             observed_after_first.append(
                 (LazySseProvider.started, LazySseProvider.yielded)
             )
+            second = await _first_streaming_chunk_from_stream(stream)
+            observed_after_first.append(
+                (LazySseProvider.started, LazySseProvider.yielded)
+            )
             await _collect_streaming_content_from_stream(stream)
-            return first
+            return first + second
 
         first_chunk = async_to_sync(consume_stream)().decode()
 
+        assert '"type": "progress", "phase": "planning"' in first_chunk
         assert '"type": "text_chunk"' in first_chunk
-        assert observed_after_first == [(True, False)]
+        assert observed_after_first == [(False, False), (True, False)]
         assert LazySseProvider.yielded is True
 
     def test_sse_sets_session_cookie_before_streaming_and_reuses_conversation(

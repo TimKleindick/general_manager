@@ -61,6 +61,7 @@ from general_manager.chat.planned.events import (
     PLANNED_PUBLIC_MESSAGES,
     planned_done_event,
     planned_error_event,
+    planned_progress_event,
     planned_tool_call_event,
     planned_tool_result_event,
 )
@@ -1267,6 +1268,7 @@ class _Runner:
     callbacks: SchedulerCallbacks
     deadline: float
     clock: Callable[[], float]
+    include_progress: bool = False
     evidence: EvidenceStore = field(default_factory=EvidenceStore)
     tool_semaphore: asyncio.Semaphore = field(
         default_factory=lambda: asyncio.Semaphore(1)
@@ -1680,13 +1682,33 @@ class _Runner:
                             if call.name == "query"
                             else {}
                         )
-                        result = await _call_sync(
-                            self.callbacks,
-                            self.callbacks.execute_tool,
-                            call.name,
-                            backend_args,
-                            context,
+                        report_retrieval = (
+                            self.include_progress and call.name == "query"
                         )
+                        if report_retrieval:
+                            manager = backend_args.get("manager")
+                            await self.emit(
+                                planned_progress_event(
+                                    "retrieving_data",
+                                    manager=(
+                                        manager
+                                        if isinstance(manager, str)
+                                        and manager in before_query
+                                        else None
+                                    ),
+                                )
+                            )
+                        try:
+                            result = await _call_sync(
+                                self.callbacks,
+                                self.callbacks.execute_tool,
+                                call.name,
+                                backend_args,
+                                context,
+                            )
+                        finally:
+                            if report_retrieval:
+                                await self.emit(planned_progress_event("checking_data"))
                         if call.name == "query":
                             after_query = capture_query_schema_witness(
                                 backend_args.get("manager")
@@ -2850,6 +2872,7 @@ async def iter_planned_read_events(
     messages: list[Message],
     callbacks: SchedulerCallbacks | None = None,
     clock: Callable[[], float] | None = None,
+    include_progress: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield planned public events, ending in one ``done`` or one ``error``.
 
@@ -2872,7 +2895,10 @@ async def iter_planned_read_events(
         if prepared.evidence_deadline is not None
         else now() + prepared.settings.evidence_timeout_seconds,
         now,
+        include_progress=include_progress,
     )
+    if include_progress:
+        yield planned_progress_event("checking_data")
     execution = asyncio.create_task(runner.run())
     interrupted = False
     try:
@@ -2993,6 +3019,8 @@ async def iter_planned_read_events(
         for usage in usages[len(synthesis_usages) :]:
             await record_synthesis_usage(usage)
 
+    if include_progress:
+        yield planned_progress_event("formulating_answer")
     try:
         synthesis = await synthesize_answer(
             prepared.user_text,
