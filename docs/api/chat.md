@@ -202,6 +202,42 @@ offers the default IDs (`gpt-6.2-sol` and `gpt-6.1-terra`). Calling the helper
 does not authenticate, check deployment availability, or change existing
 profile settings. Any separately configured mutation provider is unchanged.
 
+`sol_terra_responses_profiles(*, provider, trust_group, provider_config=None,
+planner_model="gpt-6.2-sol", downstream_model="gpt-6.1-terra")` accepts
+keyword-only arguments. `provider` is the import path of the compatible
+provider; `trust_group` is the shared application trust label;
+`provider_config` is an optional mapping of shared construction settings.
+The model arguments select the planner and the three downstream roles.
+
+It returns `(profiles, roles)`: profile names and role mappings are `planner`,
+`executor`, `synthesizer` and `fallback`. Each profile contains `provider`,
+`trust_group` and an independent deep copy of `provider_config`; `model` and
+`reasoning_effort` overwrite any shared values. Planner effort is `high` and
+the other efforts are `medium`. Blank or whitespace-only `provider`,
+`trust_group`, `planner_model` or `downstream_model` raises `ValueError`.
+Values must be strings. Deployment availability and provider compatibility are
+not checked by this helper.
+
+::: general_manager.chat.profiles.sol_terra_responses_profiles
+
+::: general_manager.chat.profiles.PlannedProviderProfileConfig
+
+### Source-checkout evaluation profiles
+
+The source-only `python -m experiments.gm_eval` offline commands accept
+`--profile {sol-terra,weak-only,weak-fallback,strong-only}`; the default is
+`sol-terra` (formerly `weak-fallback`). The default selects Sol/high for the
+planner and Terra/medium for executor, synthesizer and fallback. Offline
+providers are scripted; this does not evaluate those models. The `run` command
+rejects `--profile` and uses its reviewed run record instead. The source-only
+`experiments.gm_eval.profiles.make_profile(name="sol-terra", *, weak_model=None,
+strong_model=None, reasoning="medium")` returns an `EvaluationProfile` and
+raises `ValueError` for an invalid profile name or empty model/effort. For
+`sol-terra`, `strong_model` selects the planner and `weak_model` selects the
+other roles; planner effort remains `high`, while `reasoning` sets downstream
+effort. Other profiles retain their previous default models and use `reasoning`
+for all roles. See the [source guide](https://github.com/TimKleindick/general_manager/tree/main/experiments/gm_eval).
+
 ### Optional schema guidance
 
 Planner and synthesis requests can pass their existing response schemas through

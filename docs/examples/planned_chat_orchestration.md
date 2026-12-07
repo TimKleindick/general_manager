@@ -6,6 +6,34 @@ managers are registered and exposed. Replace application-specific manager/field
 names only after observing the actual schema. They do not authenticate an
 anonymous Python caller or reproduce the complete HTTP admission layer.
 
+## Configure Responses role profiles
+
+In Django settings, replace the provider path and deployment aliases with those
+of your Responses-capable integration. Configure authentication as required by
+that provider; this helper does not create or authenticate a client.
+
+```python
+from general_manager.chat.profiles import sol_terra_responses_profiles
+
+profiles, roles = sol_terra_responses_profiles(
+    provider="myproject.chat.ResponsesProvider",
+    trust_group="my-responses-project",
+    provider_config={"timeout_seconds": 60},
+    planner_model="verified-sol-deployment",
+    downstream_model="verified-terra-deployment",
+)
+GENERAL_MANAGER = {
+    "CHAT": {
+        "enabled": True,
+        "provider_profiles": profiles,
+        "planned": {"roles": roles},
+    },
+}
+```
+
+See [provider setup](../howto/configure_chat.md#use-the-solterra-responses-preset)
+and the [preset reference](../api/chat.md#opt-in-to-the-solterra-responses-role-preset).
+
 ## Discover an exposed manager
 
 ```python
