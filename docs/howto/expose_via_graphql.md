@@ -70,7 +70,7 @@ For a stored, generated, or nested value field, set
 `graphql_field_descriptions = MappingProxyType({"field_name": "Description."})`
 on the owning manager or `GraphQLType`, using the Python field name. An
 immutable class attribute does not add a data field for dataclasses or for
-consumers of manager annotations. When a calculation expends or limits a
+consumers of manager annotations. When a calculation expands or limits a
 result differently from its manager's ordinary fields, describe that on the
 particular field or parameter rather than creating a global instruction.
 
