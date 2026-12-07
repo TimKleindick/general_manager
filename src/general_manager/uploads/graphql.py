@@ -42,50 +42,110 @@ class FileUploadMutationRegistrationError(ValueError):
 UploadOperationEnum = graphene.Enum.from_enum(
     UploadOperation,
     name="UploadOperation",
+    description={
+        None: "How the file will be attached to a record.",
+        UploadOperation.CREATE: "Attach the file when creating a new record.",
+        UploadOperation.UPDATE: "Attach the file when updating an existing record.",
+    }.get,
 )
 ChecksumAlgorithmEnum = graphene.Enum.from_enum(
     ChecksumAlgorithm,
     name="ChecksumAlgorithm",
+    description={
+        None: "Algorithm used to compute an upload checksum.",
+        ChecksumAlgorithm.SHA256: "SHA-256 of the exact file bytes.",
+    }.get,
 )
 UploadTransportEnum = graphene.Enum.from_enum(
     UploadTransport,
     name="UploadTransport",
+    description={
+        None: "Where to send the bytes before attaching the file.",
+        UploadTransport.DIRECT: "Send the bytes directly to the returned storage URL.",
+        UploadTransport.PROXY: "Send the bytes through the application's upload endpoint.",
+    }.get,
 )
 
 
 class ChecksumInput(graphene.InputObjectType):  # type: ignore[misc]
     """Required SHA-256 declaration for the bytes to be transferred."""
 
-    algorithm = ChecksumAlgorithmEnum(required=True)
-    digest = graphene.String(required=True)
+    algorithm = ChecksumAlgorithmEnum(
+        required=True, description="Algorithm used to compute the digest."
+    )
+    digest = graphene.String(
+        required=True,
+        description="SHA-256 digest encoded as 64 hexadecimal characters or standard Base64.",
+    )
 
 
 class UploadHeader(graphene.ObjectType):  # type: ignore[misc]
-    """One client-safe request header required by the transfer adapter."""
+    """An HTTP request header for transferring the upload bytes."""
 
-    name = graphene.String(required=True)
-    value = graphene.String(required=True)
+    name = graphene.String(required=True, description="HTTP request header name.")
+    value = graphene.String(
+        required=True, description="Value to send for this HTTP request header."
+    )
 
 
 class BeginFileUpload(graphene.Mutation):  # type: ignore[misc]
-    """Create one owner-, manager-, field-, and operation-bound upload intent."""
+    """Prepare a file transfer and issue a token for the mutation that attaches it."""
 
     class Arguments:
-        manager = graphene.String(required=True)
-        field = graphene.String(required=True)
-        operation = UploadOperationEnum(required=True)
-        object_id = graphene.ID()
-        filename = graphene.String(required=True)
-        size = BigIntScalar(required=True)
-        content_type = graphene.String(required=True)
-        checksum = graphene.Argument(ChecksumInput, required=True)
+        manager = graphene.String(
+            required=True,
+            description="Registered GeneralManager name that owns the file field.",
+        )
+        field = graphene.String(
+            required=True,
+            description="Python attribute name of the editable file or image field.",
+        )
+        operation = UploadOperationEnum(
+            required=True,
+            description="Whether a create or update will attach this file.",
+        )
+        object_id = graphene.ID(
+            description="Existing record identifier for UPDATE. Omit for CREATE."
+        )
+        filename = graphene.String(
+            required=True,
+            description="Original file name without any directory components.",
+        )
+        size = BigIntScalar(
+            required=True,
+            description="Exact size in bytes. Use a base-10 integer string to preserve precision.",
+        )
+        content_type = graphene.String(
+            required=True,
+            description="MIME type of the bytes being sent, such as application/pdf.",
+        )
+        checksum = graphene.Argument(
+            ChecksumInput,
+            required=True,
+            description="Expected SHA-256 checksum of the exact bytes being sent.",
+        )
 
-    token = graphene.String(required=True)
-    transport = graphene.Field(UploadTransportEnum, required=True)
-    upload_url = graphene.String(required=True)
-    method = graphene.String(required=True)
-    headers = graphene.List(graphene.NonNull(UploadHeader), required=True)
-    expires_at = graphene.DateTime(required=True)
+    token = graphene.String(
+        required=True,
+        description="Opaque, single-use token to pass to the file mutation after transfer.",
+    )
+    transport = graphene.Field(
+        UploadTransportEnum, required=True, description="Where to send the file bytes."
+    )
+    upload_url = graphene.String(
+        required=True, description="URL to which the file bytes must be sent."
+    )
+    method = graphene.String(
+        required=True, description="HTTP method for sending the file bytes (PUT)."
+    )
+    headers = graphene.List(
+        graphene.NonNull(UploadHeader),
+        required=True,
+        description="HTTP headers to send with the file transfer.",
+    )
+    expires_at = graphene.DateTime(
+        required=True, description="Time when this upload intent expires."
+    )
     _general_manager_file_upload_mutation = True
 
     @staticmethod

@@ -151,11 +151,14 @@ def create_ordering_types(
         input_name,
         (graphene.InputObjectType,),
         {
-            "field": graphene.InputField(enum, required=True),
+            "field": graphene.InputField(
+                enum, required=True, description="Field used as the sort key."
+            ),
             "direction": graphene.InputField(
                 OrderDirection,
                 required=True,
                 default_value=OrderDirection.ASC,
+                description="Ascending or descending order; defaults to ascending.",
             ),
         },
     )
