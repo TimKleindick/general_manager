@@ -1134,6 +1134,15 @@ class GraphQL:
                 else cls._create_resolver(attr_name, resolved_type)
             )
 
+        for property_name, prop in interface_cls.get_graph_ql_properties().items():
+            description = getattr(prop, "schema_description", None)
+            if isinstance(description, str) and description:
+                field = fields[property_name]
+                if isinstance(field, graphene.Field):
+                    field.description = description
+                elif isinstance(field, (graphene.Scalar, graphene.List)):
+                    field.kwargs["description"] = description
+
         capability_declarations = get_graphql_capabilities(generalManagerClass)
         if capability_declarations:
             capability_type = cls._get_or_create_capability_type(
@@ -1153,13 +1162,15 @@ class GraphQL:
 
             fields["resolve_capabilities"] = resolve_capabilities
 
+        if generalManagerClass.__dict__.get("graphql_publish_docstring") is True:
+            fields["__doc__"] = generalManagerClass.__doc__
         graphene_type = type(graphene_type_name, (graphene.ObjectType,), fields)
         cls.graphql_type_registry[generalManagerClass.__name__] = graphene_type
         cls.manager_registry[generalManagerClass.__name__] = generalManagerClass
         cls._add_queries_to_schema(graphene_type, generalManagerClass)
         cls._add_subscription_field(graphene_type, generalManagerClass)
         exposed_fields = sorted(
-            name for name in fields.keys() if not name.startswith("resolve_")
+            name for name in fields.keys() if not name.startswith(("resolve_", "__"))
         )
         logger.debug(
             "registered graphql interface",

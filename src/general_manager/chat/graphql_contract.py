@@ -307,6 +307,21 @@ def _relations(
     return relations
 
 
+def _can_discover_list(manager: object) -> bool:
+    """A native calculation list cannot enumerate required, unbounded inputs."""
+    from general_manager.interface.interfaces.calculation import CalculationInterface
+
+    interface = getattr(manager, "Interface", None)
+    if not isinstance(interface, type) or not issubclass(
+        interface, CalculationInterface
+    ):
+        return True
+    return not any(
+        field.required and field.possible_values is None and not field.is_collection
+        for field in interface.input_fields.values()
+    )
+
+
 def _build_index(
     schema: GraphQLSchema,
     registry: Mapping[str, Any],
@@ -329,9 +344,16 @@ def _build_index(
             continue
         if _hidden_type(output, manager_types, visibility):
             continue
+        model = registry.get(manager)
+        can_discover_list = _can_discover_list(model)
         roots = []
         filters: set[str] = set()
         for name, field in roots_by_output.get(id(output), ()):
+            if not can_discover_list:
+                from general_manager.api.graphql_resolvers import root_population_owner
+
+                if root_population_owner(field.resolve) is model:
+                    continue
             roots.append(name)
             filter_key = argument_name(field, "filter")
             filter_arg = field.args.get(filter_key) if filter_key else None

@@ -56,6 +56,21 @@ before using the payload.
 
 The remaining sections cover those additional contracts and integration cases.
 
+## Describe a manager and its inputs
+
+Use a short manager docstring to explain the data and its scope. Set
+`graphql_publish_docstring = True` to publish that docstring on the GraphQL
+type. The chat manager index already uses the manager description (falling
+back to the class docstring). Use `Input(..., description="...")` for a native
+scalar input and `CalculationParameter(..., description="...", example=...)`
+for a calculation argument. Document field-specific behavior on that field,
+not in the application's global chat instructions.
+
+Write only information intended for GraphQL clients. Descriptions do not
+validate inputs, broaden the exposed schema, or grant access to data. Chat
+can read descriptions from the exposed manager's schema overview and
+targeted detail without loading unrelated definitions.
+
 ## Declare computed GraphQL properties
 
 Use `@graph_ql_property` on a manager method with a return type hint. Access it
@@ -68,6 +83,7 @@ returned value; its return annotation supplies the GraphQL type.
 | `filterable=True` | Expose supported property filters in generated list queries. |
 | `sortable=True` | Allow the property in generated ordering options. |
 | `query_annotation=...` | Give a database bucket an ORM representation for filtering, exclusion, and sorting. |
+| `publish_docstring=True` | Publish an intentionally public resolver docstring as the GraphQL field description. |
 | `is_identifier=True` | Expose supported native key values as GraphQL `ID`; see [identity properties](#declare-native-identity-properties). |
 | `cache="run"` | Default: reuse getter results inside the active run. |
 | `cache="dependency"` | Reuse getter results across runs with dependency tracking. |
