@@ -3,10 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, Literal
 
 from general_manager.chat.errors import PLANNED_PUBLIC_MESSAGES, planned_public_error
 from general_manager.chat.providers.base import TokenUsage
+
+
+ProgressPhase = Literal[
+    "planning", "checking_data", "retrieving_data", "formulating_answer"
+]
+
+
+def planned_progress_event(
+    phase: ProgressPhase, *, manager: str | None = None
+) -> dict[str, Any]:
+    """Describe work in progress without plan text, query payloads, or results."""
+    event = {"type": "progress", "phase": phase}
+    if phase == "retrieving_data" and manager is not None:
+        event["manager"] = manager
+    return event
 
 
 def _valid_reason(reason: object) -> str:
@@ -114,6 +129,7 @@ __all__ = [
     "PLANNED_PUBLIC_MESSAGES",
     "planned_done_event",
     "planned_error_event",
+    "planned_progress_event",
     "planned_tool_call_event",
     "planned_tool_result_event",
 ]
