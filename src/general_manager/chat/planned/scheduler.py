@@ -93,6 +93,7 @@ from general_manager.chat.planned.category_binding import (
 )
 from general_manager.chat.planned.catalog import load_manager_catalog
 from general_manager.chat.planned.resolver import AUDIT_MATCH_SOURCES, ManagerResolver
+from general_manager.chat.planned.planner_context import project_planner_history
 from general_manager.chat.planned.provider_calls import (
     InvalidProviderRoundError,
     ProviderStreamError,
@@ -790,11 +791,13 @@ def _executor_messages(
 
     pending_schemas = pending_schema_context(task, evidence)
     records = evidence.for_task(task.task_id)
-    visible_history = [
-        message
-        for message in conversation_context
-        if message.role in {"user", "assistant"}
-    ]
+    visible_history = project_planner_history(
+        [
+            message
+            for message in conversation_context
+            if message.role in {"user", "assistant"}
+        ]
+    )
     slots = tuple(
         SchemaSlot(
             ("task_evidence", index, "payload"),

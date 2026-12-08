@@ -37,6 +37,7 @@ from general_manager.chat.planned.selector_clarification import (
     SELECTOR_CLARIFICATION_SCHEMA,
     render_selector,
 )
+from general_manager.chat.planned.planner_context import project_planner_history
 from general_manager.chat.planned.provider_calls import (
     InvalidProviderRoundError,
     ProviderStreamError,
@@ -441,11 +442,13 @@ def _messages(
     previous_rejection: dict[str, object] | None = None,
     response_schema: dict[str, Any] | None = None,
 ) -> list[Message]:
-    visible_history = [
-        message
-        for message in conversation_context
-        if message.role in {"user", "assistant"}
-    ]
+    visible_history = project_planner_history(
+        [
+            message
+            for message in conversation_context
+            if message.role in {"user", "assistant"}
+        ]
+    )
     slots = tuple(
         SchemaSlot(
             ("resolved_evidence", index, "payload"),

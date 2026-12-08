@@ -432,16 +432,20 @@ class ChatViewHelperTests(SimpleTestCase):
             ),
             patch(
                 "general_manager.chat.context.build_system_prompt",
-                return_value="system",
+                side_effect=AssertionError(
+                    "Planned chat does not build the legacy prompt"
+                ),
             ),
         ):
             messages = async_to_sync(_build_messages)(
-                conversation, object(), allow_summarization=False
+                conversation,
+                object(),
+                allow_summarization=False,
+                include_legacy_prompt=False,
             )
 
         summarize.assert_not_awaited()
         assert [message.content for message in messages] == [
-            "system",
             "stored summary",
             "recent",
         ]
