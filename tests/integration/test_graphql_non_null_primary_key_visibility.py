@@ -1,13 +1,14 @@
-from __future__ import annotations
-
 from typing import ClassVar
 
 from django.contrib.auth import get_user_model
 from django.db import models
+from graphql import GraphQLResolveInfo
 
+from general_manager.api.mutation import graph_ql_mutation
 from general_manager.interface import DatabaseInterface
 from general_manager.manager import GeneralManager
 from general_manager.permission import ManagerBasedPermission
+from general_manager.permission.mutation_permission import MutationPermission
 from general_manager.utils.testing import GeneralManagerTransactionTestCase
 
 
@@ -44,6 +45,17 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
                 nullable_key = models.ForeignKey(
                     "general_manager.NullableKeyRecord", on_delete=models.CASCADE
                 )
+
+        class AuthenticatedWriter(MutationPermission):
+            __mutate__: ClassVar[list[str]] = ["isAuthenticated"]
+
+        @graph_ql_mutation(permission=AuthenticatedWriter)
+        def write_private_key_record(
+            info: GraphQLResolveInfo, label: str
+        ) -> RequiredKeyRecord:
+            return RequiredKeyRecord.create(
+                label=label, creator_id=info.context.user.id
+            )
 
         cls.RequiredRecord = RequiredKeyRecord
         cls.NullableRecord = NullableKeyRecord
@@ -109,6 +121,38 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
             {
                 "success": True,
                 "RequiredKeyRecord": {"id": str(row.pk), "label": "By admin"},
+            },
+        )
+
+    def test_custom_write_keeps_success_without_exposing_an_unreadable_record(
+        self,
+    ) -> None:
+        query = """
+            mutation ($label: String!) {
+                writePrivateKeyRecord(label: $label) {
+                    success
+                    requiredKeyRecord { id label }
+                }
+            }
+        """
+        model = self.RequiredRecord.Interface._model
+        response = self.query(query, variables={"label": "Private custom"})
+        self.assertTrue(model.objects.filter(label="Private custom").exists())
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["writePrivateKeyRecord"],
+            {"success": True, "requiredKeyRecord": None},
+        )
+
+        self.client.force_login(self.admin)
+        response = self.query(query, variables={"label": "Visible custom"})
+        row = model.objects.get(label="Visible custom")
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["writePrivateKeyRecord"],
+            {
+                "success": True,
+                "requiredKeyRecord": {"id": str(row.pk), "label": row.label},
             },
         )
 
