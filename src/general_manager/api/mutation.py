@@ -30,6 +30,7 @@ from graphql import GraphQLError, GraphQLResolveInfo
 
 from general_manager.api.graphql import GraphQL
 from general_manager.api.graphql_identifiers import map_identification_scalar
+from general_manager.api.graphql_resolvers import authorize_singular_manager_output
 from general_manager.api.graphql_output import (
     _collection_element_annotation,
     _map_value_scalar_annotation,
@@ -572,6 +573,28 @@ def _get_or_create_value_input_type(
     return generated
 
 
+def _create_mutation_output_resolver(
+    field_name: str, output_type: object
+) -> Callable[..., object]:
+    """Guard direct record payloads with the generated required-PK contract."""
+    resolve_value = create_output_field_resolver(field_name, output_type)
+    if (
+        not safe_issubclass(output_type, GeneralManager)
+        or inspect.getattr_static(output_type, "graphql_non_null_primary_key", False)
+        is not True
+    ):
+        return resolve_value
+
+    def resolve_record(
+        parent: object, info: GraphQLResolveInfo, **kwargs: object
+    ) -> object:
+        return authorize_singular_manager_output(
+            resolve_value(parent, info, **kwargs), info
+        )
+
+    return resolve_record
+
+
 @overload
 def graph_ql_mutation(
     _func: type[MutationPermission] | None = None,
@@ -776,9 +799,11 @@ def graph_ql_mutation(
             outputs[field_name] = GraphQL._map_field_to_graphene_read(
                 basis_type, field_name
             )
-            output_resolvers[f"resolve_{field_name}"] = create_output_field_resolver(
-                field_name,
-                basis_type,
+            output_resolvers[f"resolve_{field_name}"] = (
+                _create_mutation_output_resolver(
+                    field_name,
+                    basis_type,
+                )
             )
 
         # Define mutate method
