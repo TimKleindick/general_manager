@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+from typing import ClassVar
+
+from django.contrib.auth import get_user_model
+from django.db import models
+
+from general_manager.interface import DatabaseInterface
+from general_manager.manager import GeneralManager
+from general_manager.permission import ManagerBasedPermission
+from general_manager.utils.testing import GeneralManagerTransactionTestCase
+
+
+class WritablePrivateRows(ManagerBasedPermission):
+    __read__: ClassVar[list[str]] = ["isAdmin"]
+    __create__: ClassVar[list[str]] = ["isAuthenticated"]
+    __update__: ClassVar[list[str]] = ["isAuthenticated"]
+
+
+class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        class RequiredKeyRecord(GeneralManager):
+            graphql_non_null_primary_key = True
+            Permission = WritablePrivateRows
+
+            class Interface(DatabaseInterface):
+                label = models.CharField(max_length=32)
+
+        class NullableKeyRecord(GeneralManager):
+            Permission = WritablePrivateRows
+
+            class Interface(DatabaseInterface):
+                label = models.CharField(max_length=32)
+
+        class PublicKeyLinks(GeneralManager):
+            class Permission(ManagerBasedPermission):
+                __read__: ClassVar[list[str]] = ["public"]
+
+            class Interface(DatabaseInterface):
+                required_key = models.ForeignKey(
+                    "general_manager.RequiredKeyRecord", on_delete=models.CASCADE
+                )
+                nullable_key = models.ForeignKey(
+                    "general_manager.NullableKeyRecord", on_delete=models.CASCADE
+                )
+
+        cls.RequiredRecord = RequiredKeyRecord
+        cls.NullableRecord = NullableKeyRecord
+        cls.Links = PublicKeyLinks
+        cls.general_manager_classes = [
+            RequiredKeyRecord,
+            NullableKeyRecord,
+            PublicKeyLinks,
+        ]
+
+    def setUp(self) -> None:
+        super().setUp()
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(username="writer-without-read")
+        self.admin = user_model.objects.create_user(
+            username="writer-with-read", is_staff=True, is_superuser=True
+        )
+        self.client.force_login(self.user)
+
+    def test_create_and_update_keep_success_when_the_written_record_is_unreadable(
+        self,
+    ) -> None:
+        model = self.RequiredRecord.Interface._model
+        response = self.query("""
+            mutation {
+                createRequiredKeyRecord(label: "Created") {
+                    success
+                    RequiredKeyRecord { id label }
+                }
+            }
+        """)
+        row = model.objects.get(label="Created")
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["createRequiredKeyRecord"],
+            {"success": True, "RequiredKeyRecord": None},
+        )
+
+        update = """
+            mutation ($id: ID!, $label: String!) {
+                updateRequiredKeyRecord(id: $id, label: $label) {
+                    success
+                    RequiredKeyRecord { id label }
+                }
+            }
+        """
+        response = self.query(update, variables={"id": str(row.pk), "label": "Updated"})
+        row.refresh_from_db()
+        self.assertEqual(row.label, "Updated")
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["updateRequiredKeyRecord"],
+            {"success": True, "RequiredKeyRecord": None},
+        )
+
+        self.client.force_login(self.admin)
+        response = self.query(
+            update, variables={"id": str(row.pk), "label": "By admin"}
+        )
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["updateRequiredKeyRecord"],
+            {
+                "success": True,
+                "RequiredKeyRecord": {"id": str(row.pk), "label": "By admin"},
+            },
+        )
+
+    def test_nullable_key_mutation_keeps_existing_record_shape(self) -> None:
+        response = self.query("""
+            mutation {
+                createNullableKeyRecord(label: "Legacy") {
+                    success
+                    NullableKeyRecord { id label }
+                }
+            }
+        """)
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["createNullableKeyRecord"],
+            {"success": True, "NullableKeyRecord": {"id": None, "label": None}},
+        )
+
+    def test_singular_relation_returns_null_only_for_the_unreadable_opted_in_record(
+        self,
+    ) -> None:
+        required = self.RequiredRecord.Interface._model.objects.create(label="Required")
+        nullable = self.NullableRecord.Interface._model.objects.create(label="Nullable")
+        parent = self.Links.Interface._model.objects.create(
+            required_key=required, nullable_key=nullable
+        )
+        query = """
+            query ($id: ID!) {
+                publicKeyLinks(id: $id) {
+                    requiredKey { id label }
+                    nullableKey { id label }
+                }
+            }
+        """
+        response = self.query(query, variables={"id": str(parent.pk)})
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["publicKeyLinks"],
+            {"requiredKey": None, "nullableKey": {"id": None, "label": None}},
+        )
+
+        self.client.force_login(self.admin)
+        response = self.query(query, variables={"id": str(parent.pk)})
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["publicKeyLinks"],
+            {
+                "requiredKey": {"id": str(required.pk), "label": "Required"},
+                "nullableKey": {"id": str(nullable.pk), "label": "Nullable"},
+            },
+        )

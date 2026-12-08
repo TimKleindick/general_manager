@@ -54,8 +54,10 @@ A manager whose record outputs always have a persisted primary key can set
 record type then exposes the stored scalar PK as `ID!`. An extra field read
 restriction, delegated permission, or unknown permission implementation keeps
 it nullable. This setting does not change read permissions. Ordinary foreign
-keys, group outputs, custom properties, and request or calculation inputs are
-unchanged.
+keys, group outputs, computed scalar IDs, and request or calculation inputs are
+unchanged. An unreadable record with a required PK returns `null` at a singular
+relation or a generated mutation's record field. A permitted mutation can still
+report `success: true` without exposing an unreadable record.
 
 Native properties lose their source field's identity metadata. Declare that
 contract explicitly with `@graph_ql_property(is_identifier=True)`: an `int`,

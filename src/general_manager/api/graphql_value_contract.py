@@ -10,7 +10,10 @@ from weakref import WeakKeyDictionary, ref
 from graphene.types import resolver as graphene_resolvers
 from graphql import GraphQLObjectType, GraphQLSchema, get_named_type
 
-from general_manager.api.graphql_resolvers import field_value_source
+from general_manager.api.graphql_resolvers import (
+    field_value_source,
+    is_non_null_primary_key_type,
+)
 from general_manager.manager.general_manager import (
     _COMMON_MANAGER_GETATTR,
     _COMMON_MANAGER_EXECUTABLES,
@@ -125,6 +128,9 @@ def attach_value_contracts(
                 continue
             public = _public_name(metadata, native, attribute)
             field = native.fields[public]
+            if is_non_null_primary_key_type(field.type):
+                # This reference may omit a record at the child row-read gate.
+                continue
             transform = _source(field.resolve, attribute)
             if transform is None or not _manager_source(owner, attribute):
                 continue
