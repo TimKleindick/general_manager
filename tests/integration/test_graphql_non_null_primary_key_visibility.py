@@ -4,6 +4,12 @@ from django.contrib.auth import get_user_model
 from django.db import models
 from graphql import GraphQLResolveInfo
 
+from general_manager.api import graph_ql_property
+from general_manager.api.graphql_type import (
+    GraphQLType,
+    _restore_registered_graphql_types,
+    get_registered_graphql_types,
+)
 from general_manager.api.mutation import graph_ql_mutation
 from general_manager.interface import DatabaseInterface
 from general_manager.manager import GeneralManager
@@ -34,6 +40,14 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
             class Interface(DatabaseInterface):
                 label = models.CharField(max_length=32)
 
+        cls.addClassCleanup(
+            _restore_registered_graphql_types, get_registered_graphql_types()
+        )
+
+        class KeyDetails(GraphQLType):
+            summary: str
+            record: RequiredKeyRecord | None
+
         class PublicKeyLinks(GeneralManager):
             class Permission(ManagerBasedPermission):
                 __read__: ClassVar[list[str]] = ["public"]
@@ -45,6 +59,10 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
                 nullable_key = models.ForeignKey(
                     "general_manager.NullableKeyRecord", on_delete=models.CASCADE
                 )
+
+            @graph_ql_property(cache="none")
+            def key_details(self) -> KeyDetails:
+                return KeyDetails(summary="Public summary", record=self.required_key)
 
         class AuthenticatedWriter(MutationPermission):
             __mutate__: ClassVar[list[str]] = ["isAuthenticated"]
@@ -204,6 +222,39 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
         self.assertEqual(
             response.json()["data"]["writeOptionalKeyRecord"],
             {"success": True, "savedKeyRecord": None},
+        )
+
+    def test_graphql_value_keeps_sibling_fields_when_related_record_is_unreadable(
+        self,
+    ) -> None:
+        required = self.RequiredRecord.Interface._model.objects.create(label="Required")
+        nullable = self.NullableRecord.Interface._model.objects.create(label="Nullable")
+        parent = self.Links.Interface._model.objects.create(
+            required_key=required, nullable_key=nullable
+        )
+        query = """
+            query ($id: ID!) {
+                publicKeyLinks(id: $id) {
+                    keyDetails { summary record { id label } }
+                }
+            }
+        """
+        response = self.query(query, variables={"id": str(parent.pk)})
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["publicKeyLinks"]["keyDetails"],
+            {"summary": "Public summary", "record": None},
+        )
+
+        self.client.force_login(self.admin)
+        response = self.query(query, variables={"id": str(parent.pk)})
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["publicKeyLinks"]["keyDetails"],
+            {
+                "summary": "Public summary",
+                "record": {"id": str(required.pk), "label": "Required"},
+            },
         )
 
     def test_nullable_key_mutation_keeps_existing_record_shape(self) -> None:

@@ -12,8 +12,12 @@ from typing import Any, ForwardRef, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
 
 import graphene
+from graphql import GraphQLResolveInfo
 
-from general_manager.api.graphql_resolvers import resolve_measurement_output
+from general_manager.api.graphql_resolvers import (
+    authorize_singular_manager_output,
+    resolve_measurement_output,
+)
 from general_manager.api.graphql_type import GraphQLType
 from general_manager.manager.general_manager import GeneralManager
 from general_manager.measurement.measurement import Measurement
@@ -531,23 +535,24 @@ def create_output_field_resolver(
 ) -> Callable[..., object]:
     """Build a resolver for a field on a materialized GraphQL output value.
 
-    Unlike manager resolvers this function never checks permissions or
-    historical context.  Measurement values share the manager conversion
-    helper so ``target_unit`` behaves identically in both resolver paths.
+    Only a directly referenced manager with a required primary key needs a row
+    read check here. Measurement values share the manager conversion helper.
     """
 
     def resolver(
         parent: object,
-        info: object | None = None,
+        info: GraphQLResolveInfo | None = None,
         target_unit: str | None = None,
         **kwargs: object,
     ) -> object:
-        del info, kwargs
+        del kwargs
         value = getattr(parent, field_name)
         if safe_issubclass(resolver_type, Measurement) or isinstance(
             value, Measurement
         ):
             return _resolve_output_measurement(value, target_unit)
+        if info is not None:
+            return authorize_singular_manager_output(value, info)
         return value
 
     return resolver
