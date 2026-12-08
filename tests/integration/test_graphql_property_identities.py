@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Annotated, ClassVar
 from uuid import UUID, uuid4
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AnonymousUser
 from django.db import models
 from graphql import get_named_type
 
@@ -32,11 +34,15 @@ class GraphQLPropertyIdentityTests(GeneralManagerTransactionTestCase):
     @classmethod
     def setUpClass(cls) -> None:
         class PropertyBigRecord(GeneralManager):
+            graphql_non_null_primary_key = True
+
             class Interface(DatabaseInterface):
                 id = models.BigAutoField(primary_key=True)
                 sequence = models.IntegerField(default=7)
 
-            Permission = PropertyIdentityPermission
+            class Permission(PropertyIdentityPermission):
+                __read__: ClassVar[list[str]] = ["isAuthenticated"]
+
             record_key = graph_ql_property(
                 is_identifier=True, filterable=True, query_annotation=models.F("id")
             )(integer_key)
@@ -107,6 +113,8 @@ class GraphQLPropertyIdentityTests(GeneralManagerTransactionTestCase):
                 return list(type(self).filter(id=self.id).values_list("id", flat=True))
 
         class PropertyCodeRecord(GeneralManager):
+            graphql_non_null_primary_key = True
+
             class Interface(DatabaseInterface):
                 input_fields: ClassVar[dict[str, Input]] = {"id": Input(str)}
                 code = models.CharField(max_length=32, primary_key=True)
@@ -125,12 +133,15 @@ class GraphQLPropertyIdentityTests(GeneralManagerTransactionTestCase):
                 )
 
         class PropertyReference(GeneralManager):
+            graphql_non_null_primary_key = True
+
             class Interface(DatabaseInterface):
                 owner = models.ForeignKey(
                     "general_manager.PropertyBigRecord", on_delete=models.CASCADE
                 )
 
-            Permission = PropertyIdentityPermission
+            class Permission(PropertyIdentityPermission):
+                __based_on__ = "owner"
 
             @graph_ql_property(is_identifier=True)
             def reference_key(self) -> int:
@@ -142,7 +153,19 @@ class GraphQLPropertyIdentityTests(GeneralManagerTransactionTestCase):
                     type(self).filter(id=self.id).values_list("owner_id", flat=True)
                 )
 
+        class RestrictedIdentityRecord(GeneralManager):
+            graphql_non_null_primary_key = True
+
+            class Interface(DatabaseInterface):
+                label = models.CharField(max_length=32)
+
+            class Permission(ManagerBasedPermission):
+                __read__: ClassVar[list[str]] = ["public"]
+                id: ClassVar[dict[str, list[str]]] = {"read": ["isAdmin"]}
+
         class PropertyExactCalculation(GeneralManager):
+            graphql_non_null_primary_key = True
+
             class Interface(CalculationInterface):
                 id = Input(int)
                 account = Input(str)
@@ -162,13 +185,18 @@ class GraphQLPropertyIdentityTests(GeneralManagerTransactionTestCase):
         cls.UuidRecord = PropertyUuidRecord
         cls.CodeRecord = PropertyCodeRecord
         cls.Reference = PropertyReference
-        cls.general_manager_classes = [
+        cls.RestrictedRecord = RestrictedIdentityRecord
+        cls.property_manager_classes = [
             PropertyBigRecord,
             PropertyBigIntegerRecord,
             PropertyUuidRecord,
             PropertyCodeRecord,
             PropertyReference,
             PropertyExactCalculation,
+        ]
+        cls.general_manager_classes = [
+            *cls.property_manager_classes,
+            RestrictedIdentityRecord,
         ]
 
     def setUp(self) -> None:
@@ -178,7 +206,7 @@ class GraphQLPropertyIdentityTests(GeneralManagerTransactionTestCase):
 
     def test_schema_and_introspection_expose_explicit_scalar_and_list_ids(self) -> None:
         schema = GraphQL.get_schema()
-        for manager in self.general_manager_classes:
+        for manager in self.property_manager_classes:
             fields = schema.graphql_schema.get_type(f"{manager.__name__}Type").fields
             scalar = "referenceKey" if manager is self.Reference else "recordKey"
             collection = "referenceKeys" if manager is self.Reference else "recordKeys"
@@ -204,6 +232,74 @@ class GraphQLPropertyIdentityTests(GeneralManagerTransactionTestCase):
             self.BigRecord.Interface.get_graph_ql_properties()[
                 "record_key"
             ].is_identifier
+        )
+
+    def test_opt_in_only_requires_stored_primary_keys_on_record_types(self) -> None:
+        schema = GraphQL.get_schema().graphql_schema
+        for type_name, field_name, expected in (
+            ("PropertyBigRecordType", "id", "ID!"),
+            ("PropertyBigRecordGroupType", "id", "ID"),
+            ("PropertyBigIntegerRecordType", "id", "ID"),
+            ("PropertyCodeRecordType", "code", "ID!"),
+            ("PropertyCodeRecordType", "id", "Int"),
+            ("PropertyReferenceType", "id", "ID"),
+            ("PropertyReferenceType", "ownerId", "ID"),
+            ("PropertyBigRecordType", "recordKey", "ID"),
+            ("PropertyExactCalculationType", "id", "Int"),
+        ):
+            with self.subTest(type_name=type_name, field_name=field_name):
+                fields = schema.get_type(type_name).fields
+                self.assertEqual(str(fields[field_name].type), expected)
+
+    def test_required_primary_key_preserves_row_permission(self) -> None:
+        row = self.BigRecord.Interface._model.objects.create()
+        query = """
+            query($id: ID!) {
+                propertyBigRecord(id: $id) { id }
+                propertyBigRecordList { items { id } }
+            }
+        """
+        schema = GraphQL.get_schema()
+        visible = schema.execute(
+            query,
+            variable_values={"id": str(row.pk)},
+            context_value=SimpleNamespace(user=self.user),
+        )
+        self.assertIsNone(visible.errors)
+        self.assertEqual(
+            visible.data,
+            {
+                "propertyBigRecord": {"id": str(row.pk)},
+                "propertyBigRecordList": {"items": [{"id": str(row.pk)}]},
+            },
+        )
+        hidden = schema.execute(
+            query,
+            variable_values={"id": str(row.pk)},
+            context_value=SimpleNamespace(user=AnonymousUser()),
+        )
+        self.assertIsNone(hidden.errors)
+        self.assertEqual(
+            hidden.data,
+            {"propertyBigRecord": None, "propertyBigRecordList": {"items": []}},
+        )
+
+    def test_opt_in_keeps_a_field_restricted_primary_key_nullable(self) -> None:
+        row = self.RestrictedRecord.Interface._model.objects.create(label="Visible row")
+        fields = (
+            GraphQL.get_schema()
+            .graphql_schema.get_type("RestrictedIdentityRecordType")
+            .fields
+        )
+        self.assertEqual(str(fields["id"].type), "ID")
+        response = self.query(
+            """query($id: ID!) { restrictedIdentityRecord(id: $id) { id label } }""",
+            variables={"id": str(row.pk)},
+        )
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["restrictedIdentityRecord"],
+            {"id": None, "label": "Visible row"},
         )
 
     def test_real_primary_key_projections_serialize_like_direct_keys(self) -> None:
@@ -321,7 +417,7 @@ class GraphQLPropertyIdentityTests(GeneralManagerTransactionTestCase):
 
     def test_grouped_schema_preserves_native_identity_and_business_types(self) -> None:
         schema = GraphQL.get_schema().graphql_schema
-        for manager in self.general_manager_classes:
+        for manager in self.property_manager_classes:
             fields = schema.get_type(f"{manager.__name__}GroupType").fields
             scalar = "referenceKey" if manager is self.Reference else "recordKey"
             collection = "referenceKeys" if manager is self.Reference else "recordKeys"

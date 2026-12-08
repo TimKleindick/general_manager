@@ -46,6 +46,7 @@ from general_manager.api.graphql_calculation_parameters import register_paramete
 from general_manager.api.graphql_identifiers import (
     build_identification_arguments,
     property_identifier_type,
+    is_non_null_primary_key_output,
 )
 from general_manager.bucket.base_bucket import Bucket
 from general_manager.bucket._materialized_bucket import MaterializedBucket
@@ -900,11 +901,14 @@ class GraphQL:
                 if is_collection_input
                 else resolved_manager_type or field_type
             )
-            fields[field_name] = cls._map_field_to_graphene_read(
-                resolved_field_type,
-                field_name,
-                field_info,
+            field = cls._map_field_to_graphene_read(
+                resolved_field_type, field_name, field_info
             )
+            if isinstance(field, graphene.ID) and is_non_null_primary_key_output(
+                generalManagerClass, field_name, field_info
+            ):
+                field = graphene.ID(required=True)
+            fields[field_name] = field
             resolver_name = f"resolve_{field_name}"
             if field_info.get("orm_field_kind") in {"file", "image"}:
 

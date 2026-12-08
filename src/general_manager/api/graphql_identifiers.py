@@ -1,8 +1,9 @@
-"""Share declared constructor arguments between generated GraphQL operations."""
+"""Interpret identifier contracts for generated GraphQL arguments and outputs."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from inspect import getattr_static
 from types import UnionType
 from typing import Annotated, Union, cast, get_args, get_origin
 from uuid import UUID
@@ -59,6 +60,40 @@ def property_identifier_type(
     elif annotation in (int, str, UUID):
         return cast(type, annotation), False
     raise GraphQLOutputAnnotationError(owner_name, field_name, original_annotation)
+
+
+def is_non_null_primary_key_output(
+    manager_class: type[GeneralManager], name: str, metadata: Mapping[str, object]
+) -> bool:
+    """Apply the opt-in only to a stored scalar PK without an extra read gate."""
+    if (
+        metadata.get("is_primary_key") is not True
+        or metadata.get("is_identifier") is not True
+        or metadata.get("is_derived") is not False
+        or getattr_static(manager_class, "graphql_non_null_primary_key", False)
+        is not True
+    ):
+        return False
+
+    model = getattr(manager_class.Interface, "_model", None)
+    if not isinstance(model, type) or not issubclass(model, models.Model):
+        return False
+    pk = model._meta.pk
+    if pk is None or pk.attname != name or pk.null:
+        return False
+
+    # Permission imports the Django auth models, which may not be ready until
+    # GraphQL calls this during schema construction.
+    from general_manager.permission.manager_based_permission import (
+        additional_local_read_permission,
+    )
+
+    permission = getattr_static(manager_class, "Permission", None)
+    return (
+        getattr_static(permission, "__based_on__", None) is None
+        and additional_local_read_permission(permission, name, manager=manager_class)
+        is False
+    )
 
 
 def is_orm_identifier_input(manager_class: type[GeneralManager], name: str) -> bool:
