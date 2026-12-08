@@ -1210,6 +1210,24 @@ do not establish causal demand predictions or statistical confidence. These
 instructions do not supply missing coefficients, history, inputs or evidence.
 
 
+### Calculation parameter feedback
+
+For an exposed manager with explicitly documented `CalculationParameter`
+metadata, detail inspection of its native parameter input can return a field
+`description` and `parameter_contract` containing `validator`, `min_value`,
+`max_value`, and `example` when available and representable by the native
+GraphQL scalar. Use the observed input type and overview snapshot as in the
+[recipe](../examples/graphql_queries.md#bind-calculation-series-parameters).
+
+`execute_chat_tool("query", args, context)` and direct manager query tools
+return `{"status": "error", "code": "invalid_query_parameter", "issues": [...]}`
+for matching native coercion errors or documented bounds/validator failures.
+Each issue has `field_path`, `argument_path`, `type`, and `rule` (`input_type`,
+`bounds`, or `validator`); it may include `inspect_type`, `expected`, bounds,
+or an `example`. Rejected values and partial results are not returned as
+evidence. Other failures retain their normal handling; this feedback does not
+change GraphQL authorization. Added in 0.100.0.
+
 ### Snapshot-bound schema inspection (protocol 3)
 
 The public `get_manager_schema` tool, including Python calls through

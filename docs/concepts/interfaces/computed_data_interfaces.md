@@ -368,6 +368,15 @@ values. Bucket counts and pagination still refer to series, not to the
 data points inside a series. A calculation's cache key includes the effective
 parameter values.
 
+Public parameter metadata connects a calculation's meaning and static constraints
+to its generated GraphQL input and targeted chat discovery. A description
+explains the argument; a validator description and synthetic example help a
+client correct invalid input. These are public schema data, not row data or
+evidence of the user's intended value. Publishing metadata does not change
+which series are selected or bypass permissions. See the
+[discovery guide](../../howto/expose_via_graphql.md#document-a-parameter-for-targeted-chat-discovery)
+and [recipe](../../examples/graphql_queries.md#bind-calculation-series-parameters).
+
 GraphQL list fields backed by a calculation bucket, including generated reverse
 relations, accept a typed `parameters` input in addition to `filter`. Single
 manager queries continue to accept flat constructor arguments. An already
