@@ -57,6 +57,18 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
                 label=label, creator_id=info.context.user.id
             )
 
+        type SavedKeyRecord = RequiredKeyRecord | None
+
+        @graph_ql_mutation(permission=AuthenticatedWriter)
+        def write_optional_key_record(
+            info: GraphQLResolveInfo, label: str
+        ) -> SavedKeyRecord:
+            if not label:
+                return None
+            return RequiredKeyRecord.create(
+                label=label, creator_id=info.context.user.id
+            )
+
         cls.RequiredRecord = RequiredKeyRecord
         cls.NullableRecord = NullableKeyRecord
         cls.Links = PublicKeyLinks
@@ -154,6 +166,44 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
                 "success": True,
                 "requiredKeyRecord": {"id": str(row.pk), "label": row.label},
             },
+        )
+
+    def test_optional_alias_authorizes_custom_mutation_record(self) -> None:
+        query = """
+            mutation ($label: String!) {
+                writeOptionalKeyRecord(label: $label) {
+                    success
+                    savedKeyRecord { id label }
+                }
+            }
+        """
+        model = self.RequiredRecord.Interface._model
+
+        response = self.query(query, variables={"label": "Private alias"})
+        self.assertTrue(model.objects.filter(label="Private alias").exists())
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["writeOptionalKeyRecord"],
+            {"success": True, "savedKeyRecord": None},
+        )
+
+        self.client.force_login(self.admin)
+        response = self.query(query, variables={"label": "Visible alias"})
+        row = model.objects.get(label="Visible alias")
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["writeOptionalKeyRecord"],
+            {
+                "success": True,
+                "savedKeyRecord": {"id": str(row.pk), "label": row.label},
+            },
+        )
+
+        response = self.query(query, variables={"label": ""})
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["writeOptionalKeyRecord"],
+            {"success": True, "savedKeyRecord": None},
         )
 
     def test_nullable_key_mutation_keeps_existing_record_shape(self) -> None:
