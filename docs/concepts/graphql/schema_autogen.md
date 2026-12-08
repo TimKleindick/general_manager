@@ -49,6 +49,14 @@ scalar hints remain in that metadata. Names alone do not identify a field:
 ordinary fields such as `external_id`, and calculation/request composite
 business inputs named `id`, retain their native GraphQL scalars.
 
+A manager whose record outputs always have a persisted primary key can set
+`graphql_non_null_primary_key = True` on the manager class. The generated
+record type then exposes the stored scalar PK as `ID!`. An extra field read
+restriction, delegated permission, or unknown permission implementation keeps
+it nullable. This setting does not change read permissions. Ordinary foreign
+keys, group outputs, custom properties, and request or calculation inputs are
+unchanged.
+
 Native properties lose their source field's identity metadata. Declare that
 contract explicitly with `@graph_ql_property(is_identifier=True)`: an `int`,
 `str`, or `UUID` result becomes `ID`, and a homogeneous `list`, `tuple`, or
