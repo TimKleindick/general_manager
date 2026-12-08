@@ -2,6 +2,29 @@
 
 <!-- version list -->
 
+## v0.100.1 (2026-12-08)
+
+### Bug Fixes
+
+- Authorize optional manager mutation outputs
+  ([`b28fb66`](https://github.com/TimKleindick/general_manager/commit/b28fb667623cefc783c36d7c961109a6319f3acf))
+
+- Authorize required-ID records before exposing them
+  ([`2230131`](https://github.com/TimKleindick/general_manager/commit/22301315089d710f86fe0d6fad91a030a7ef86ac))
+
+- Exclude virtual composite keys from non-null output
+  ([`32f2f81`](https://github.com/TimKleindick/general_manager/commit/32f2f81fab46c88e952dfd87cef2e9cbf5511513))
+
+- Expose opted-in stored primary keys as non-null
+  ([`70c5ec1`](https://github.com/TimKleindick/general_manager/commit/70c5ec1053b25b524073a63c35e370e8b7fe7ead))
+
+- Guard directly returned custom mutation records
+  ([`a957b4d`](https://github.com/TimKleindick/general_manager/commit/a957b4d7dfa3a1ea43edc702d346f868b6020b34))
+
+- Guard required IDs in GraphQL result values
+  ([`49cee09`](https://github.com/TimKleindick/general_manager/commit/49cee096ec3eca1260b05d6bd12bc48c2a066696))
+
+
 ## v0.100.0 (2026-12-07)
 
 ### Bug Fixes
