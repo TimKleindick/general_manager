@@ -79,7 +79,12 @@ def is_non_null_primary_key_output(
     if not isinstance(model, type) or not issubclass(model, models.Model):
         return False
     pk = model._meta.pk
-    if pk is None or pk.attname != name or pk.null:
+    if (
+        pk is None
+        or pk not in model._meta.concrete_fields
+        or pk.attname != name
+        or pk.null
+    ):
         return False
 
     # Permission imports the Django auth models, which may not be ready until
