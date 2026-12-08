@@ -1542,6 +1542,25 @@ def can_read_instance_for_user(
     return True
 
 
+def is_non_null_primary_key_type(output_type: object) -> bool:
+    """Recognize a generated record type with the required PK actually applied."""
+    generated_type = getattr(output_type, "graphene_type", output_type)
+    return getattr(generated_type, "_gm_has_non_null_primary_key", False) is True
+
+
+def authorize_singular_manager_output(
+    value: object, info: GraphQLResolveInfo
+) -> object:
+    """Omit an unreadable record before resolving its required PK field."""
+    if (
+        isinstance(value, GeneralManager)
+        and is_non_null_primary_key_type(getattr(info, "return_type", None))
+        and not can_read_instance_for_user(value, info.context.user)
+    ):
+        return None
+    return value
+
+
 def can_read_instance(
     instance: GeneralManager,
     info: GraphQLResolveInfo,
@@ -1719,7 +1738,7 @@ def create_normal_resolver(
 
     The generated resolver returns ``None`` when field read permission is denied;
     otherwise it returns ``getattr(self, field_name)``. Typed manager collections
-    additionally omit members denied by the manager-level read gate.
+    and singular records with a required PK omit unreadable manager objects.
     """
 
     def resolver(self: GeneralManager, info: GraphQLResolveInfo) -> object:
@@ -1742,7 +1761,7 @@ def create_normal_resolver(
                     for member in cast(list[GeneralManager], value)
                     if can_read_instance_for_user(member, info.context.user)
                 ]
-            return value
+            return authorize_singular_manager_output(value, info)
 
         return resolve_with_read_permission(
             self,

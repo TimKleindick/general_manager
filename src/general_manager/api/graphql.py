@@ -125,6 +125,8 @@ from general_manager.api.graphql_resolvers import (
     check_read_permission as _check_read_permission_fn,
     check_read_permission_for_user as _check_read_permission_for_user_fn,
     can_read_instance_for_user as _can_read_instance_for_user_fn,
+    authorize_singular_manager_output,
+    is_non_null_primary_key_type,
     can_read_class_for_user as _can_read_class_for_user_fn,
     create_measurement_resolver as _create_measurement_resolver_fn,
     create_normal_resolver as _create_normal_resolver_fn,
@@ -781,10 +783,25 @@ class GraphQL:
         ):
             raise InvalidGraphQLMutationConfigurationError(generalManagerClass.__name__)
 
+        manager_name = generalManagerClass.__name__
+
+        def resolve_written_record(
+            payload: Mapping[str, object], info: GraphQLResolveInfo
+        ) -> object:
+            # Write authority and readability of the returned row are independent.
+            return authorize_singular_manager_output(payload.get(manager_name), info)
+
         default_return_values = {
             "success": graphene.Boolean(),
-            generalManagerClass.__name__: graphene.Field(
-                lambda: GraphQL.graphql_type_registry[generalManagerClass.__name__]
+            manager_name: graphene.Field(
+                lambda: cls.graphql_type_registry[manager_name],
+                resolver=(
+                    resolve_written_record
+                    if is_non_null_primary_key_type(
+                        cls.graphql_type_registry.get(manager_name)
+                    )
+                    else None
+                ),
             ),
         }
         capabilities = interface_cls.get_capabilities()
@@ -881,6 +898,7 @@ class GraphQL:
 
         graphene_type_name = f"{generalManagerClass.__name__}Type"
         fields: GraphQLFieldMap = {}
+        has_non_null_primary_key = False
 
         # Only declared typed-list inputs opt into native list output semantics.
         input_fields = getattr(interface_cls, "input_fields", {})
@@ -908,6 +926,7 @@ class GraphQL:
                 generalManagerClass, field_name, field_info
             ):
                 field = graphene.ID(required=True)
+                has_non_null_primary_key = True
             fields[field_name] = field
             resolver_name = f"resolve_{field_name}"
             if field_info.get("orm_field_kind") in {"file", "image"}:
@@ -1158,6 +1177,8 @@ class GraphQL:
             fields["resolve_capabilities"] = resolve_capabilities
 
         graphene_type = type(graphene_type_name, (graphene.ObjectType,), fields)
+        if has_non_null_primary_key:
+            cast(Any, graphene_type)._gm_has_non_null_primary_key = True
         cls.graphql_type_registry[generalManagerClass.__name__] = graphene_type
         cls.manager_registry[generalManagerClass.__name__] = generalManagerClass
         cls._add_queries_to_schema(graphene_type, generalManagerClass)
