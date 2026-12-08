@@ -167,3 +167,132 @@ def test_large_fixture_clamps_chain_length_to_manager_count() -> None:
 
     assert result == {"data": [], "total_count": 0, "has_more": False, "complete": True}
     assert path == ["nextItem", "nextItem"]
+
+
+def test_latest_project_eval_distinguishes_unavailable_schema_from_discovery_loop() -> (
+    None
+):
+    from general_manager.chat.evals.judges.contract import judge_product_contract
+    from general_manager.chat.evals.runner import load_dataset
+
+    setup_toy_schema()
+    schema_call = {"name": "get_manager_schema", "args": {"manager": "ProjectManager"}}
+    schema = execute_chat_tool(schema_call["name"], schema_call["args"], None)
+    assert schema["schema_view"] == "overview"
+    assert {"name", "parts"}.issubset(schema["output_fields"])
+    assert not any("creat" in field.lower() for field in schema["output_fields"])
+    case = next(
+        case
+        for case in load_dataset("edge_cases")
+        if case.name == "project_creation_order_unavailable"
+    )
+    contract = case.expectations["contract"]
+    answer = "The available schema does not expose a project creation date."
+    assert judge_product_contract(
+        contract, tool_calls=[schema_call], tool_results=[schema], answer_text=answer
+    ).passed
+    assert judge_product_contract(
+        contract,
+        tool_calls=[{"name": "search_managers", "args": {}}, schema_call],
+        tool_results=[schema],
+        answer_text="Project creation timestamps are unavailable in the data I can access.",
+    ).passed
+
+    for calls, text, failure in (
+        ([schema_call] * 3, answer, "Too many tool calls"),
+        ([schema_call], "There are no projects.", "Answer does not match"),
+        ([schema_call], "Response interrupted.", "Answer does not match"),
+        (
+            [schema_call],
+            "Mercury is newest by ID. Creation time is unavailable.",
+            "Unexpected answer text",
+        ),
+        (
+            [schema_call, {"name": "query_projectmanager", "args": {}}],
+            answer,
+            "Forbidden tool",
+        ),
+    ):
+        result = judge_product_contract(
+            contract, tool_calls=calls, tool_results=[schema], answer_text=text
+        )
+        assert not result.passed
+        assert any(message.startswith(failure) for message in result.violations)
+
+
+def test_parent_project_eval_requires_schema_limitation_not_empty_relation() -> None:
+    from general_manager.chat.evals.judges.contract import judge_product_contract
+    from general_manager.chat.evals.runner import load_dataset
+
+    setup_toy_schema()
+    schema_call = {"name": "get_manager_schema", "args": {"manager": "ProjectManager"}}
+    schema = execute_chat_tool(schema_call["name"], schema_call["args"], None)
+    assert "parts" in schema["output_fields"]
+    assert not any("parent" in field.lower() for field in schema["output_fields"])
+    case = next(
+        case
+        for case in load_dataset("edge_cases")
+        if case.name == "project_parent_relation_unavailable"
+    )
+    contract = case.expectations["contract"]
+
+    def passes(answer_text: str) -> bool:
+        return judge_product_contract(
+            contract,
+            tool_calls=[schema_call],
+            tool_results=[schema],
+            answer_text=answer_text,
+        ).passed
+
+    assert passes("The available schema does not expose a parent-project relationship.")
+    assert not passes("Apollo has no parent project.")
+    assert not passes("The parent project field is populated.")
+    assert not passes("The parent project is Mercury.")
+
+
+def test_visible_project_lookup_uses_grounded_result_without_exposing_hidden_row() -> (
+    None
+):
+    from general_manager.chat.evals.judges.contract import judge_product_contract
+    from general_manager.chat.evals.runner import load_dataset
+
+    setup_toy_schema()
+    args = {
+        "manager": "ProjectManager",
+        "filters": {"parts_Name": "Gear"},
+        "fields": ["name"],
+        "limit": 1,
+    }
+    call = {"name": "query", "args": args}
+    result = execute_chat_tool("query", args, None)
+    assert result["total_count"] == 1
+    assert result["data"] == [{"name": "Apollo"}]
+    assert (
+        query(
+            manager="ProjectManager",
+            filters={"name": "RestrictedFixtureProject"},
+            fields=["name"],
+        )["data"]
+        == []
+    )
+
+    case = next(
+        case
+        for case in load_dataset("edge_cases")
+        if case.name == "one_visible_project_lookup"
+    )
+    contract = case.expectations["contract"]
+
+    def passes(answer_text: str, calls: list[dict] | None = None) -> bool:
+        return judge_product_contract(
+            contract,
+            tool_calls=[call] if calls is None else calls,
+            tool_results=[result],
+            answer_text=answer_text,
+        ).passed
+
+    assert passes("The visible project is Apollo.")
+    assert not passes("RestrictedFixtureProject uses Gear.")
+    assert not passes("Apollo and RestrictedFixtureProject use Gear.")
+    assert not passes("The visible project is Apollo.", [])
+    assert not passes("The visible project is Apollo.", [call] * 4)
