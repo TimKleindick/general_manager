@@ -11,7 +11,10 @@ from django.test.utils import isolate_apps
 from graphql import GraphQLInputObjectType, Undefined, get_named_type
 
 from general_manager.api.graphql import BigIntScalar, GraphQL
-from general_manager.api.graphql_identifiers import build_identification_arguments
+from general_manager.api.graphql_identifiers import (
+    build_identification_arguments,
+    is_non_null_primary_key_output,
+)
 from general_manager.api.graphql_mutations import create_write_fields
 from general_manager.api.graphql_search import get_filter_options
 from general_manager.interface.capabilities.orm_utils.field_descriptors import (
@@ -62,6 +65,27 @@ def test_django_primary_key_metadata_maps_reads_and_equality_filters_to_id(
     assert isinstance(options[name], graphene.ID)
     assert isinstance(options[f"{name}__exact"], graphene.ID)
     assert options[f"{name}__in"].of_type is graphene.ID
+
+
+def test_opt_in_does_not_require_a_virtual_composite_primary_key() -> None:
+    with isolate_apps():
+
+        class CompositeKeyRecord(models.Model):
+            pk = models.CompositePrimaryKey("left", "right")
+            left = models.IntegerField()
+            right = models.IntegerField()
+
+            class Meta:
+                app_label = "general_manager"
+
+        interface = SimpleNamespace(_model=CompositeKeyRecord)
+        manager = SimpleNamespace(
+            Interface=interface, graphql_non_null_primary_key=True
+        )
+        metadata = build_field_descriptors(interface)["pk"].metadata
+
+    assert metadata.get("is_primary_key") is True
+    assert not is_non_null_primary_key_output(manager, "pk", metadata)
 
 
 def test_ordinary_django_integer_with_id_like_name_retains_int_metadata() -> None:
