@@ -719,6 +719,24 @@ query ProjectSummary($id: ID!) {
 
 Use these patterns as a starting point and adapt filters or selections to your domain.
 
+## Inspect a required primary key
+
+After enabling `graphql_non_null_primary_key = True` on the quickstart `Project`
+manager and rebuilding the schema, send this introspection query:
+
+```graphql
+query ProjectKeyType {
+  __type(name: "ProjectType") {
+    fields { name type { kind name ofType { kind name } } }
+  }
+}
+```
+
+Find the `id` field: when the opt-in applies its type has `kind: NON_NULL`
+and `ofType` with `kind: SCALAR` and `name: ID`. If it remains `ID`, inspect
+the primary-key and permission conditions in the [reference](../api/graphql.md#required-primary-key-outputs).
+The introspection response includes other fields as well.
+
 ## Bind calculation series parameters
 
 In an initialized Django application, register this manager with the normal

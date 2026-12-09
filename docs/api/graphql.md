@@ -8,6 +8,7 @@ for a complete query and update; use this page for exact schema contracts.
 | --- | --- |
 | Create, update or delete a record | [Generated CRUD mutations](#generated-crud-mutation-contract) |
 | Pass native record identities | [Identifier scalars](#identifier-scalar-contract) |
+| Require a stored record key | [Required primary key outputs](#required-primary-key-outputs) |
 | Supply calculation inputs | [Typed lists](#typed-calculation-list-arguments) and [manager inputs](#manager-typed-calculation-input-filters) |
 | Sort or aggregate collections | [Sorting](#compound-list-sorting) and [grouped sums](#explicit-grouped-result-sums) |
 | Read an earlier snapshot | [Historical queries](#historical-queries-with-asof) |
@@ -17,6 +18,29 @@ for a complete query and update; use this page for exact schema contracts.
 Generated resolvers apply manager and field permissions in the request context.
 See [where permissions run](../concepts/permission/index.md#where-permissions-run)
 before using a custom resolver or invoking Python managers directly.
+
+## Required primary key outputs
+
+`GeneralManager.graphql_non_null_primary_key: ClassVar[bool] = False` is a
+class-level schema option. Set it to `True` on a manager before schema
+construction to opt in. It takes no parameters and returns no value. From
+version 0.100.1, the generated record field is `ID!` only for an identified,
+non-derived, concrete scalar Django primary key that is non-null and has no
+additional field read gate, delegated permission, or unknown permission
+implementation. Otherwise the field retains its existing nullable mapping.
+Virtual composite keys do not qualify. Group fields, ordinary foreign keys,
+computed identifiers and calculation/request inputs are unaffected.
+
+This changes schema nullability, so regenerate schema-derived clients and
+check assumptions when opting in. It does not change write or read permissions.
+When a generated required-key record is unreadable, a singular relation or
+direct record field in a GraphQL output value or mutation resolves to `null`.
+An authorized generated or custom mutation may therefore return `success:
+true` with a null record. The setting does not introduce a dedicated exception;
+normal GraphQL errors and permission checks still apply. See the
+[concept](../concepts/graphql/schema_autogen.md#identity-fields),
+[setup guide](../howto/expose_via_graphql.md#require-a-stored-primary-key), and
+[introspection recipe](../examples/graphql_queries.md#inspect-a-required-primary-key).
 
 ## Calculation series parameters
 
