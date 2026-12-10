@@ -1303,6 +1303,51 @@ class ChatViewHelperTests(SimpleTestCase):
         ]
         assert all("orchestration" not in event for event in events)
 
+    def test_planned_request_does_not_render_legacy_tool_instructions(self) -> None:
+        request = self.factory.post(
+            "/chat/stream/",
+            data=json.dumps({"text": "Summarize these parts."}),
+            content_type="application/json",
+        )
+        request.user = SimpleNamespace(is_authenticated=False)
+        request.session = _Session()
+        conversation = SimpleNamespace(summary_text="saved")
+        history = [
+            Message(role="system", content="durable conversation summary"),
+            Message(role="user", content="Summarize these parts."),
+        ]
+
+        with (
+            patch(
+                "general_manager.chat.views._conversation_for_request",
+                return_value=conversation,
+            ),
+            patch(
+                "general_manager.chat.views.enforce_chat_rate_limit", return_value=None
+            ),
+            patch("general_manager.chat.views.append_chat_message"),
+            patch(
+                "general_manager.chat.context.get_conversation_messages",
+                return_value=[],
+            ),
+            patch(
+                "general_manager.chat.context.build_conversation_context",
+                return_value=[],
+            ),
+            patch(
+                "general_manager.chat.context.provider_messages_from_context",
+                return_value=history,
+            ),
+            patch(
+                "general_manager.chat.context.build_system_prompt",
+                return_value="legacy tool instructions",
+            ) as legacy,
+        ):
+            prepared = async_to_sync(_prepare_message_request)(request)
+
+        legacy.assert_not_called()
+        assert prepared.messages == history
+
     def test_prepare_message_request_validates_text_before_conversation(
         self,
     ) -> None:
@@ -1362,7 +1407,7 @@ class ChatViewHelperTests(SimpleTestCase):
                 return_value=Mock(return_value=object()),
             ),
             patch(
-                "general_manager.chat.views._build_messages",
+                "general_manager.chat.views.prepare_planned_conversation_messages",
                 new=AsyncMock(return_value=[Message(role="system", content="system")]),
             ),
             patch("general_manager.chat.views.emit_chat_message_received"),

@@ -914,13 +914,14 @@ class ChatConsumerMessageTests(unittest.TestCase):
                 patch(
                     "general_manager.chat.consumer.build_system_prompt",
                     return_value="system prompt text",
-                ),
+                ) as legacy,
             ):
                 await consumer.receive_json({"type": "message", "text": "hello"})
                 provider_task = consumer._provider_task
                 assert provider_task is not None
                 await provider_task
 
+            legacy.assert_not_called()
             events = [call.args[0] for call in send.await_args_list]
             assert [event["type"] for event in events] == [
                 "tool_call",
@@ -1285,8 +1286,9 @@ class ChatConsumerMessageTests(unittest.TestCase):
                 patch.object(
                     consumer, "send_json", new_callable=AsyncMock
                 ) as mock_send_json,
-                patch(
-                    "general_manager.chat.consumer.build_system_prompt",
+                patch.object(
+                    consumer,
+                    "_load_history",
                     side_effect=original_error,
                 ),
                 patch("general_manager.chat.consumer.emit_chat_error") as chat_error,

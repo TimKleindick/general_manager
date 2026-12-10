@@ -18,6 +18,7 @@ from django.utils import timezone
 from general_manager.chat.errors import public_chat_error
 from general_manager.chat.context import (
     prepare_conversation_messages,
+    prepare_planned_conversation_messages,
     summarize_messages_with_provider,
 )
 from general_manager.chat.models import (
@@ -700,13 +701,7 @@ async def _prepare_message_request(
     await sync_to_async(append_chat_message)(conversation, role="user", content=text)
     planned_settings = get_planned_chat_settings()
     turn_state = TurnState.from_settings(get_chat_settings())
-    messages = await _build_messages(
-        conversation,
-        None,
-        allow_summarization=False,
-        scope=scope,
-        turn_state=turn_state,
-    )
+    messages = await prepare_planned_conversation_messages(conversation)
     emit_chat_message_received(
         user=getattr(request, "user", None),
         message=text,
