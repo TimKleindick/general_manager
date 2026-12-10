@@ -15,9 +15,8 @@ INSTRUCTION = (
     "calculation requirements and their actually linked evidence IDs, not selected "
     "sources or proof of compatible fields, groups, units or complete populations. "
     "Inspect the unchanged task_evidence and gather missing source evidence. Choose "
-    "the exact source/field/group/unit binding for the declared operation and use "
-    "bind_calculation before calculate or complete. Then calculate from those "
-    "verified sources. A deferred binding is pending work, not by itself an invalid "
+    "the exact source/field/group/unit binding for the declared operation using "
+    "binding_actions and required_action_schema. A deferred binding is pending work, not by itself an invalid "
     "plan. For a difference of two independent queries, cross_query explicitly names "
     "two exact ordered direct ungrouped sum evidence IDs and earlier schema requirements. "
     "Gather current full or selected detail output/input schema witnesses proving the "
@@ -34,6 +33,7 @@ def deferred_calculation_context(
     task: PlannedTask, evidence: EvidenceStore
 ) -> list[dict[str, Any]]:
     """List only explicit deferred requirements and task-local earlier sources."""
+    complete_query = False
     sources: list[dict[str, Any]] = []
     result = []
     for requirement in task.requirements:
@@ -46,7 +46,14 @@ def deferred_calculation_context(
                 {
                     "requirement_id": requirement.requirement_id,
                     "operation": requirement.operation,
-                    "required_action": "bind_calculation",
+                    "binding_actions": [
+                        "bind_calculation",
+                        *(
+                            ["calculate_groups"]
+                            if requirement.operation == "sum" and complete_query
+                            else []
+                        ),
+                    ],
                     "binding_validated": False,
                     "possible_source_requirements": [
                         dict(source) for source in sources
@@ -54,6 +61,18 @@ def deferred_calculation_context(
                 }
             )
         if requirement.kind in {"query", "calculation"}:
+            records = evidence.for_requirement(task.task_id, requirement)
+            if requirement.kind == "query" and not complete_query:
+                complete_query = any(
+                    isinstance(payload, dict)
+                    and isinstance(rows := payload.get("data"), list)
+                    and bool(rows)
+                    and payload.get("complete") is True
+                    and payload.get("has_more") is False
+                    and type(payload.get("total_count")) is int
+                    and payload["total_count"] == len(rows)
+                    for payload in (record.payload() for record in records)
+                )
             sources.append(
                 {
                     "requirement_id": requirement.requirement_id,

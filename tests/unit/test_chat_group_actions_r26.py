@@ -747,7 +747,23 @@ def test_schema_query_bind_groups_complete_and_synthesis_transport(monkeypatch):
         "Render every fulfilled component explicitly requested by the user"
         in _SynthesisProvider.calls[-1][0].content
     )
-    assert "calculate_groups" in calls[0][1][0].content
+    action_reference = next(
+        message.content
+        for message in calls[3][1]
+        if message.content.startswith("REFERENCE_DATA=")
+    )
+    actions = json.loads(action_reference.removeprefix("REFERENCE_DATA="))[
+        "required_action_schema"
+    ]["oneOf"]
+    group_action = next(
+        branch["properties"]
+        for branch in actions
+        if branch["properties"]["action"]["const"] == "calculate_groups"
+    )
+    assert group_action["requests"]["items"]["required"] == [
+        "requirement_id",
+        "query_evidence_id",
+    ]
 
 
 @pytest.mark.parametrize("group_field", ["year", "location"])
@@ -881,3 +897,42 @@ def test_explicit_root_group_rejects_unknown_key_or_incomplete_read(
     )
     assert _execute(runner, monkeypatch, _action()) == "provider_failed"
     assert not _calculations(runner)
+
+
+@pytest.mark.parametrize(
+    "value_path, rows, expected",
+    [
+        (
+            ("event", "duration"),
+            [{"event": {"duration": 8}}, {"event": {"duration": 3}}],
+            11,
+        ),
+        (
+            ("lots", "*", "weight"),
+            [{"lots": [{"weight": 4}, {"weight": 8}]}, {"lots": [{"weight": 10}]}],
+            22,
+        ),
+    ],
+)
+def test_bound_direct_sum_without_group_keys_dereferences_numeric_leaves(
+    monkeypatch, value_path, rows, expected
+):
+    runner = _setup(
+        rows=rows,
+        binding=CalculationBinding(("query",), value_path),
+    )
+
+    manual_rows = {
+        "action": "calculate",
+        "requirement_id": "annual",
+        "operation": "sum",
+        "operands": [
+            {"evidence_id": "q", "path": ["data", i]} for i in range(len(rows))
+        ],
+    }
+    assert _execute(runner, monkeypatch, manual_rows) == "provider_failed"
+    assert not _calculations(runner)
+    assert _execute(runner, monkeypatch, _action()) is None
+    (record,) = _calculations(runner)
+    assert record.payload()["value"] == expected
+    assert record.payload()["scope"]["groups"] == [[]]

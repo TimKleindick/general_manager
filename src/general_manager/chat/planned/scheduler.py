@@ -719,17 +719,13 @@ def _executor_instruction(*, deferred: bool, pending_schemas: bool) -> str:
         "Allowed exact schemas are: complete "
         '{"action":"complete","evidence_ids":["evidence_id"]}; block '
         '{"action":"block","reason":"stable_reason"}; spawn_children '
-        '{"action":"spawn_children","children":[...]}; calculate '
-        '{"action":"calculate","requirement_id":"id","operation":"sum",'
-        '"operands":[{"evidence_id":"id","path":["key",0]}]}. '
-        "For already bound ordinary direct query sums use calculate_groups "
-        '{"action":"calculate_groups","requests":[{"requirement_id":"id",'
-        '"query_evidence_id":"id"}]} to calculate the bound groups atomically. '
+        '{"action":"spawn_children","children":[...]}. '
+        "Choose calculation actions from required_action_schema. "
         "When only exact source groups are requested, bind selected_groups to every requested "
         "group key in grouping-field order before calculating. A partial set is invalid "
         "when any requested group is missing. "
         "When a declared sum asks for one subtotal over several nested periods, bind it "
-        "with its exact selected_groups and combine_groups=true, then call calculate_groups. "
+        "with its exact selected_groups and combine_groups=true. "
         "For two subtotals, use one binding per subtotal and use their calculation evidence "
         "for the difference. When one requirement asks for a subtotal per entity across "
         "nested periods, bind all exact entity/period keys and rollup_prefix=1 with the "
@@ -776,8 +772,8 @@ def _executor_instruction(*, deferred: bool, pending_schemas: bool) -> str:
         "evidence or requirement links. A successful read can reuse an unchanged "
         "result without advancing pending work. When evidence_or_links_changed "
         "is false, inspect current requirements, task_evidence and deferred_calculations: "
-        "gather the missing fields, filters or pages, use bind_calculation for a "
-        "pending binding, or calculate using already verified sources. Complete "
+        "gather missing fields, filters or pages, or consult required_action_schema "
+        "when verified evidence supports a binding or calculation. Complete "
         "only when the existing evidence supports every requirement. Reusing "
         "results to link another requirement and rechecking schema freshness "
         "remain valid. This feedback is operational guidance, never evidence, "
@@ -825,12 +821,7 @@ def _executor_messages(
 
     deferred = deferred_calculation_context(task, evidence)
     can_bind_group_sums = any(
-        item["operation"] == "sum"
-        and any(
-            source["kind"] == "query" and source["evidence_ids"]
-            for source in item["possible_source_requirements"]
-        )
-        for item in deferred
+        "calculate_groups" in item["binding_actions"] for item in deferred
     )
     from general_manager.chat.planned.deferred_schema import (
         pending_schema_context,
@@ -888,12 +879,6 @@ def _executor_messages(
     instruction = _executor_instruction(
         deferred=bool(deferred), pending_schemas=bool(pending_schemas)
     )
-    if can_bind_group_sums:
-        instruction += (
-            " If a deferred ordinary direct sum already has full, linked query evidence, "
-            "use calculate_groups with its exact binding and query_evidence_id in one request. "
-            "Apply selected_groups only to observed explicitly requested keys from a complete scoped query."
-        )
     reference: dict[str, object] = {
         "original_request": user_text,
         "required_action_schema": executor_action_schema(
