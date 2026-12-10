@@ -219,6 +219,8 @@ def _validate_response(
             path="$.intent",
             expected="mutation with tasks=[] for a requested write",
         )
+    if plan.intent == "clarification" and choices is not None:
+        choices.check_clarification(("source_edition",))
     return plan, choices
 
 

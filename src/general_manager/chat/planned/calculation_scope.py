@@ -1,10 +1,12 @@
 """Check exact query populations and units for declared arithmetic bindings."""
 
-from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, NoReturn
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
+from datetime import date, datetime, timezone
 import json
 import re
-from datetime import date, datetime, timezone
+from typing import TYPE_CHECKING, Any, NoReturn, cast
+
 from general_manager.chat.planned.evidence import EvidenceStore
 from general_manager.chat.planned.models import CalculationBinding, PlannedTask
 
@@ -24,6 +26,52 @@ def _field(row: object, path: tuple[str, ...]) -> Any:
         if not isinstance(value, Mapping) or part not in value:
             _invalid("bound field is absent from query rows.")
         value = value[part]
+    return value
+
+
+def _bound_paths(row: object, path: tuple[str, ...]) -> list[tuple[str | int, ...]]:
+    """Expand at most one explicitly selected child list, never an implicit one."""
+    if "*" not in path:
+        return [path]
+    if path.count("*") != 1 or path[0] == "*":
+        _invalid("a collection binding requires one named list path.")
+    split = path.index("*")
+    values = _field(row, path[:split])
+    if not isinstance(values, list) or not values:
+        _invalid("each selected row must provide observed child values.")
+    return [(*path[:split], index, *path[split + 1 :]) for index in range(len(values))]
+
+
+def _bound_unit_path(
+    unit_path: tuple[str, ...],
+    value_path: tuple[str, ...],
+    concrete: tuple[str | int, ...],
+) -> tuple[str | int, ...]:
+    if "*" not in unit_path:
+        return unit_path
+    if unit_path.count("*") != 1 or "*" not in value_path:
+        _invalid("a child unit must come from the same collection as its value.")
+    split = unit_path.index("*")
+    if unit_path[: split + 1] != value_path[: split + 1]:
+        _invalid("a child unit must come from the same collection as its value.")
+    return (*unit_path[:split], concrete[split], *unit_path[split + 1 :])
+
+
+def _bound_value(row: object, path: tuple[str | int, ...]) -> Any:
+    value = row
+    for part in path:
+        if isinstance(part, int):
+            if not isinstance(value, list) or not 0 <= part < len(value):
+                _invalid("bound collection index is absent.")
+            value = value[part]
+        else:
+            if isinstance(value, list):
+                _invalid(
+                    "Collection traversal is not a scalar binding; query the collection's source manager as the root population before binding."
+                )
+            value = _field(value, (part,))
+    if isinstance(value, (list, Mapping)):
+        _invalid("A value binding must select a scalar, not a collection.")
     return value
 
 
@@ -52,6 +100,183 @@ def group_key(row: object, binding: CalculationBinding) -> list[object]:
     if any(isinstance(value, (Mapping, list)) for value in values):
         _invalid("group values must be scalar.")
     return [*values, *(_utc_year(_field(row, path)) for path in binding.utc_year_by)]
+
+
+def selected_root_groups(
+    rows: list[Any], binding: CalculationBinding
+) -> dict[str, list[int]]:
+    """Resolve typed root group keys without dropping any row inside a group."""
+    groups: dict[str, list[int]] = {}
+    for index, row in enumerate(rows):
+        key = json.dumps(group_key(row, binding), sort_keys=True, allow_nan=False)
+        groups.setdefault(key, []).append(index)
+    if not binding.selected_groups:
+        return groups
+    keys = [
+        json.dumps(key, sort_keys=True, allow_nan=False)
+        for key in binding.selected_groups
+    ]
+    if any(key not in groups for key in keys):
+        _invalid("a declared root group is absent from the source.")
+    return {key: groups[key] for key in keys}
+
+
+def has_child_group(binding: CalculationBinding) -> bool:
+    return any("*" in path for path in binding.group_by)
+
+
+def child_group_key(
+    row: object, binding: CalculationBinding, path: tuple[str | int, ...]
+) -> list[object]:
+    assert binding.value_path is not None
+    values = [
+        _bound_value(row, _bound_unit_path(field, binding.value_path, path))
+        for field in binding.group_by
+    ]
+    if any(value is None for value in values):
+        _invalid("child grouping requires observed non-null group fields.")
+    return [*values, *(_utc_year(_field(row, p)) for p in binding.utc_year_by)]
+
+
+def observed_child_groups(
+    rows: list[Any], binding: CalculationBinding
+) -> dict[str, list[tuple[str | int, ...]]]:
+    assert binding.value_path is not None
+    groups: dict[str, list[tuple[str | int, ...]]] = {}
+    for index, row in enumerate(rows):
+        for path in _bound_paths(row, binding.value_path):
+            key = json.dumps(
+                child_group_key(row, binding, path), sort_keys=True, allow_nan=False
+            )
+            groups.setdefault(key, []).append(("data", index, *path))
+    return groups
+
+
+def selected_child_groups(
+    rows: list[Any], binding: CalculationBinding
+) -> dict[str, list[tuple[str | int, ...]]]:
+    """Resolve declared scalar keys against the complete observed source."""
+    observed = observed_child_groups(rows, binding)
+    if not binding.selected_groups:
+        return observed
+    keys = [json.dumps(group, sort_keys=True) for group in binding.selected_groups]
+    if any(key not in observed for key in keys):
+        _invalid("a declared child group is absent from the source.")
+    return {key: observed[key] for key in keys}
+
+
+def _selected_child_group(
+    rows: list[Any], binding: CalculationBinding, leaf: tuple[str | int, ...]
+) -> tuple[list[object], list[tuple[str | int, ...]]]:
+    assert binding.value_path is not None
+    index = leaf[1] if len(leaf) > 1 and leaf[0] == "data" else None
+    if type(index) is not int or not 0 <= index < len(rows):
+        _invalid("child grouping requires an observed group anchor.")
+    if leaf[2:] not in _bound_paths(rows[index], binding.value_path):
+        _invalid("child grouping requires an exact observed value path.")
+    group = child_group_key(rows[index], binding, leaf[2:])
+    encoded = json.dumps(group, sort_keys=True, allow_nan=False)
+    selected = selected_child_groups(rows, binding)
+    if encoded not in selected:
+        _invalid("the child group is outside the declared selection.")
+    paths = selected[encoded]
+    parent_fields = tuple(path for path in binding.group_by if "*" not in path)
+    parent_binding = replace(
+        binding,
+        group_by=parent_fields,
+        selected_groups=(),
+        combine_groups=False,
+        rollup_prefix=None,
+    )
+    parent_group = json.dumps(
+        group_key(rows[index], parent_binding), sort_keys=True, allow_nan=False
+    )
+    relevant_parents = {
+        row_index
+        for row_index, row in enumerate(rows)
+        if json.dumps(group_key(row, parent_binding), sort_keys=True, allow_nan=False)
+        == parent_group
+    }
+    if {path[1] for path in paths} != relevant_parents:
+        _invalid("the selected child group is missing from at least one parent row.")
+    return group, paths
+
+
+def grouped_rollup_paths(
+    rows: list[Any], binding: CalculationBinding
+) -> list[tuple[list[list[object]], list[tuple[str | int, ...]]]]:
+    """Return one certified population per retained grouping prefix."""
+    prefix = 0 if binding.combine_groups else binding.rollup_prefix
+    assert prefix is not None
+    partitions: dict[str, tuple[list[list[object]], list[tuple[str | int, ...]]]] = {}
+    for paths in selected_child_groups(rows, binding).values():
+        key, leaves = _selected_child_group(rows, binding, paths[0])
+        encoded_prefix = json.dumps(key[:prefix], sort_keys=True, allow_nan=False)
+        keys, operands = partitions.setdefault(encoded_prefix, ([], []))
+        keys.append(key)
+        operands.extend(leaves)
+    return list(partitions.values())
+
+
+def expand_child_group_anchor(
+    operands: list["CalculationOperand"],
+    store: EvidenceStore,
+    task_id: str,
+    binding: CalculationBinding,
+) -> list["CalculationOperand"]:
+    """Resolve a single parent-row group anchor to exact evidenced child leaves."""
+    from general_manager.chat.planned.calculations import CalculationOperand
+
+    if len(operands) != 1 or not isinstance(operands[0], CalculationOperand):
+        return operands
+    anchor = operands[0]
+    child_group = has_child_group(binding)
+    if child_group:
+        value_path = binding.value_path
+        assert value_path is not None
+        split = value_path.index("*") if "*" in value_path else -1
+        if split < 0:
+            _invalid("child grouping requires a value in the same child list.")
+        if len(anchor.path) != split + 3 or anchor.path[0] != "data":
+            return operands
+    elif len(anchor.path) != 2 or anchor.path[0] != "data":
+        return operands
+    index = anchor.path[1]
+    record = store.get(anchor.evidence_id)
+    if (
+        record is None
+        or record.kind != "query"
+        or record.task_id != task_id
+        or len(binding.source_requirement_ids) != 1
+        or not store.is_linked_to(
+            task_id, binding.source_requirement_ids[0], anchor.evidence_id
+        )
+    ):
+        _invalid("a collection anchor requires linked query evidence.")
+    payload = record.payload()
+    rows = payload.get("data") if isinstance(payload, Mapping) else None
+    if (
+        not isinstance(rows, list)
+        or type(index) is not int
+        or not 0 <= index < len(rows)
+    ):
+        _invalid("a collection anchor requires an observed parent row.")
+    assert binding.value_path is not None
+    if child_group:
+        if binding.combine_groups or binding.rollup_prefix is not None:
+            return operands
+        split = binding.value_path.index("*")
+        _, selected = _selected_child_group(
+            rows, binding, (*anchor.path, *binding.value_path[split + 1 :])
+        )
+        return [CalculationOperand(anchor.evidence_id, path) for path in selected]
+    group = json.dumps(group_key(rows[index], binding), sort_keys=True)
+    return [
+        CalculationOperand(anchor.evidence_id, ("data", other, *path))
+        for other, row in enumerate(rows)
+        if json.dumps(group_key(row, binding), sort_keys=True) == group
+        for path in _bound_paths(row, binding.value_path)
+    ]
 
 
 def calculation_scope(
@@ -113,6 +338,14 @@ def calculation_scope(
             or payload["total_count"] != len(rows)
         ):
             _invalid("aggregation requires a verified complete query population.")
+        assert binding.value_path is not None
+        if "*" in binding.value_path:
+            from general_manager.chat.graphql_contract import nested_complete
+
+            if not nested_complete(rows):
+                _invalid("aggregation requires complete child collections.")
+        combined_groups: list[list[object]] | None = None
+        group: list[object]
         if operation == "count":
             if (
                 binding.value_path
@@ -142,24 +375,73 @@ def calculation_scope(
                 _invalid(
                     "bound operands must identify row values in the root query population."
                 )
-            group = group_key(rows[first_path[1]], binding)
-            indices = [
-                index
-                for index, row in enumerate(rows)
-                if json.dumps(group_key(row, binding), sort_keys=True)
-                == json.dumps(group, sort_keys=True)
-            ]
-            expected = {("data", index, *binding.value_path) for index in indices}
+            if has_child_group(binding):
+                if binding.combine_groups or binding.rollup_prefix is not None:
+                    for partition_keys, partition_paths in grouped_rollup_paths(
+                        rows, binding
+                    ):
+                        if first_path in partition_paths:
+                            combined_groups, selected_paths = (
+                                partition_keys,
+                                partition_paths,
+                            )
+                            break
+                    else:
+                        _invalid("the child group is outside the declared selection.")
+                    group = []
+                else:
+                    group, selected_paths = _selected_child_group(
+                        rows, binding, first_path
+                    )
+                expected = set(selected_paths)
+                indices = sorted({cast(int, path[1]) for path in selected_paths})
+            else:
+                group = group_key(rows[first_path[1]], binding)
+                indices = selected_root_groups(rows, binding).get(
+                    json.dumps(group, sort_keys=True, allow_nan=False), []
+                )
+                if not indices:
+                    _invalid("the root group is outside the declared selection.")
+                expected = {
+                    ("data", index, *path)
+                    for index in indices
+                    for path in _bound_paths(rows[index], binding.value_path)
+                }
             actual = [operand.path for operand in operands]
             if len(actual) != len(expected) or set(actual) != expected:
+                if binding.combine_groups or binding.rollup_prefix is not None:
+                    _invalid(
+                        "operands must cover every selected group and its rows exactly once."
+                    )
                 _invalid(
                     "operands must include every row of exactly one declared group, once."
                 )
-        units = (
-            [_field(rows[index], binding.unit_path) for index in indices]
-            if binding.unit_path is not None
-            else []
-        )
+        units: list[object] = []
+        if binding.unit_path is not None:
+            if has_child_group(binding):
+                if operation == "count":
+                    _invalid("count does not group child rows.")
+                for operand in operands:
+                    row = rows[cast(int, operand.path[1])]
+                    path = _bound_unit_path(
+                        binding.unit_path, binding.value_path, operand.path[2:]
+                    )
+                    units.append(_bound_value(row, path))
+            else:
+                for index in indices:
+                    row = rows[index]
+                    if "*" in binding.unit_path:
+                        units.extend(
+                            _bound_value(
+                                row,
+                                _bound_unit_path(
+                                    binding.unit_path, binding.value_path, path
+                                ),
+                            )
+                            for path in _bound_paths(row, binding.value_path)
+                        )
+                    else:
+                        units.append(_field(row, binding.unit_path))
         if units and (
             any(not isinstance(unit, str) or not unit.strip() for unit in units)
             or any(unit != units[0] for unit in units)
@@ -171,7 +453,7 @@ def calculation_scope(
             "value_path": list(binding.value_path),
             "group_by": [list(path) for path in binding.group_by],
             "utc_year_by": [list(path) for path in binding.utc_year_by],
-            "groups": [group],
+            "groups": [group] if combined_groups is None else combined_groups,
             "leaf_paths": [list(operand.path) for operand in operands],
             "unit": "records" if operation == "count" else units[0] if units else None,
             "population_complete": True,
@@ -384,31 +666,51 @@ def validate_calculation_binding_evidence(
                 return
             if not rows:
                 _invalid("A scalar reduction binding requires observed row values.")
-            for row in rows:
-                value = row
-                for part in binding.value_path:
-                    if isinstance(value, list):
-                        _invalid(
-                            "Collection traversal is not a scalar binding; query the collection's source manager as the root population before binding."
+            if binding.selected_groups and has_child_group(binding):
+                for paths in selected_child_groups(rows, binding).values():
+                    for _, row_index, *leaf_suffix in paths:
+                        calculate(
+                            "sum",
+                            [
+                                _bound_value(
+                                    rows[cast(int, row_index)], tuple(leaf_suffix)
+                                )
+                            ],
                         )
-                    value = _field(value, (part,))
-                if isinstance(value, (list, Mapping)):
-                    _invalid("A value binding must select a scalar, not a collection.")
-                calculate("sum", [value])
-            groups: dict[str, list[int]] = {}
-            for index, row in enumerate(rows):
-                groups.setdefault(
-                    json.dumps(group_key(row, binding), sort_keys=True), []
-                ).append(index)
-            for indices in groups.values():
+            else:
+                relevant_rows = (
+                    [
+                        rows[index]
+                        for indices in selected_root_groups(rows, binding).values()
+                        for index in indices
+                    ]
+                    if binding.selected_groups
+                    else rows
+                )
+                for row in relevant_rows:
+                    for path in _bound_paths(row, binding.value_path):
+                        calculate("sum", [_bound_value(row, path)])
+            path_groups: Iterable[list[tuple[str | int, ...]]]
+            if has_child_group(binding):
+                path_groups = (
+                    [paths for _, paths in grouped_rollup_paths(rows, binding)]
+                    if binding.combine_groups or binding.rollup_prefix is not None
+                    else selected_child_groups(rows, binding).values()
+                )
+            else:
+                groups = selected_root_groups(rows, binding)
+                path_groups = (
+                    [
+                        ("data", index, *path)
+                        for index in indices
+                        for path in _bound_paths(rows[index], binding.value_path)
+                    ]
+                    for indices in groups.values()
+                )
+            for paths in path_groups:
                 calculation_scope(
                     str(requirement.operation),
-                    [
-                        CalculationOperand(
-                            record.evidence_id, ("data", index, *binding.value_path)
-                        )
-                        for index in indices
-                    ],
+                    [CalculationOperand(record.evidence_id, path) for path in paths],
                     store,
                     task.task_id,
                     binding,

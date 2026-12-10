@@ -116,6 +116,8 @@ _PLANNED_EVENT_FIELDS = {
             "duplicate",
             "progress",
             "evidence_counts",
+            "tool_wait_ms",
+            "tool_execution_ms",
         )
     ),
     "budget": frozenset(
@@ -307,6 +309,8 @@ def _sanitize_planned_audit_payload(
         "global_rounds_remaining",
         "stage_latency_ms",
         "task_latency_ms",
+        "tool_wait_ms",
+        "tool_execution_ms",
         "input_tokens",
         "output_tokens",
     ):

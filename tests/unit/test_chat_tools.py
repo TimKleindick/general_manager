@@ -303,6 +303,71 @@ class ChatSchemaIndexTests(SimpleTestCase):
             context=None,
         )
 
+    def test_resolver_dependency_error_reports_only_failed_schema_path(self) -> None:
+        from django.core.exceptions import ObjectDoesNotExist
+        from graphql import ExecutionResult, GraphQLError
+
+        root = build_schema_index()["PartManager"]["roots"][0]
+        page = GraphQL.get_schema().graphql_schema.query_type.fields[root].type
+        from general_manager.chat.graphql_contract import page_shape
+
+        items, _, _ = page_shape(page)
+        failure = GraphQLError(
+            "internal dependency is missing: private-local-reference",
+            path=[root, items, 7, "material", "name"],
+            original_error=ObjectDoesNotExist("private-local-reference"),
+        )
+        with patch(
+            "general_manager.chat.tools._execute_graphql",
+            return_value=ExecutionResult(
+                data={root: {items: [{"name": "unverified"}]}}, errors=[failure]
+            ),
+        ):
+            result = execute_chat_tool(
+                "query",
+                {
+                    "manager": "PartManager",
+                    "fields": ["name", {"material": ["name"]}],
+                    "root": root,
+                },
+                None,
+            )
+        assert result["status"] == "error"
+        assert result["code"] == "query_field_unavailable"
+        assert result["field_paths"] == [["material", "name"]]
+        assert "data" not in result
+        assert "private-local-reference" not in str(result)
+
+    def test_missing_dependency_feedback_is_not_used_for_root_or_mixed_errors(
+        self,
+    ) -> None:
+        from django.core.exceptions import ObjectDoesNotExist
+        from graphql import GraphQLError
+        from general_manager.chat.tools import _unavailable_field_paths
+
+        missing = ObjectDoesNotExist("private reference")
+        item_path = ["safeRoot", "items", 1, "selected"]
+        row_failure = GraphQLError("unknown", path=item_path, original_error=missing)
+        root_failure = GraphQLError(
+            "unknown", path=["safeRoot"], original_error=missing
+        )
+        other_failure = GraphQLError(
+            "unknown", path=item_path, original_error=RuntimeError()
+        )
+        malformed_path = GraphQLError(
+            "unknown",
+            path=["safeRoot", "items", 0, "private reference"],
+            original_error=missing,
+        )
+        with self.subTest("root"):
+            assert not _unavailable_field_paths([root_failure], "safeRoot", "items")
+        with self.subTest("mixed"):
+            assert not _unavailable_field_paths(
+                [row_failure, other_failure], "safeRoot", "items"
+            )
+        with self.subTest("malformed"):
+            assert not _unavailable_field_paths([malformed_path], "safeRoot", "items")
+
     def test_default_tool_strategy_exposes_structured_input_schemas(self) -> None:
         tools = {tool["name"]: tool for tool in get_tool_definitions()}
 

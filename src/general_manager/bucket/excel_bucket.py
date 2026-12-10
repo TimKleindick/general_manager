@@ -27,6 +27,7 @@ SUPPORTED_EXCEL_LOOKUPS = frozenset(
         "gt",
         "gte",
         "contains",
+        "icontains",
         "startswith",
         "endswith",
         "in",

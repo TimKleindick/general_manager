@@ -216,8 +216,9 @@ _SYNTHESIS_INSTRUCTION = "".join(
         "For a data answer use answer and a nonempty unique list of eligible evidence_ids. "
         "For a pure clarification use only clarification with language (de, en, or fr) and "
         "requirements selected from the supplied closed vocabulary. The runtime renders "
-        "these questions. Use "
-        "forecast_method, future_pricing and reporting_currency as precise questions about "
+        "these questions. "
+        "Use source_edition for one unselected edition or publication; do not volunteer metric values from candidate editions. "
+        "Use forecast_method, future_pricing and reporting_currency as precise questions about "
         "a method, future price assumptions and a reporting currency. Use those topics "
         "rather than generic criterion or unit for these missing inputs. Ask only if an "
         "input materially affects the requested metric and remains unresolved by the user "
@@ -273,7 +274,13 @@ _SYNTHESIS_INSTRUCTION = "".join(
         "interpret eligible evidence within their stated manager and field scope. "
         "Do not infer shared meanings or dependencies from similar field names. "
         "When definitions are missing or conflicting, state the uncertainty rather "
-        "than inventing a meaning or resolving the conflict without evidence. ",
+        "than inventing a meaning or resolving the conflict without evidence. "
+        "When a requested comparison is not supported and the request permits a "
+        "limited answer, report the grounded source measures separately in their "
+        "native units and explain the missing alignment or conversion. Never subtract, "
+        "divide, convert or calculate a comparison in prose without eligible "
+        "calculation evidence for that comparison. Do not equate no conversion "
+        "evidence with zero or claim data is universally unavailable. ",
         RANKING_POPULATION_RULE,
         CALENDAR_SCOPE_RULE,
         CLARIFICATION_CHOICE_RULE,
@@ -304,9 +311,18 @@ _SYNTHESIS_INSTRUCTION = "".join(
         "method or input coverage is unknown. Distinguish sensitivity scenarios from "
         "statistical confidence intervals according to the supported method. Do not "
         "invent parameters, fill missing historical values or use plans as actuals. "
-        "If the user explicitly requests sources or supporting evidence, identify the "
-        "supporting manager/record/field in the answer beside the relevant claims. The "
-        "separate evidence_ids array does not substitute for user-visible source attribution. "
+        "For a factual data answer, lead with the requested result, then give concise "
+        "user-visible context: the verified source or scenario, actual filters and scope, and "
+        "the covered date range when it matters. For a derived figure briefly state the "
+        "evidenced calculation. Include a verified user-facing source link where available; "
+        "do not invent links or expose internal evidence IDs. The separate evidence_ids "
+        "array does not substitute for this context. "
+        "Distinguish a source bucket label and a transaction date from a verified reporting "
+        "cutoff. When the exact requested interval is not covered, state the proven coverage "
+        "or that its cutoff cannot be verified. Ask before substituting a narrower interval "
+        "unless the user already authorized a different interval or requested best available data. "
+        "Until the user agrees, withhold all metric values for the alternate interval, "
+        "even as an alternative or inside the question. In the offer, name the verified interval or cutoff rather than the value. "
         "Do not mention provider diagnostics.",
     )
 )
@@ -728,6 +744,25 @@ async def synthesize_answer(
                 previous_rejection={
                     "code": "unrequested_or_answered_clarification",
                     "repair": "Use only the requested open or conflicting choices; otherwise answer from eligible evidence.",
+                },
+            )
+        except (json.JSONDecodeError, _InvalidSynthesisResponseError):
+            messages = _messages(
+                user_text,
+                records,
+                coverage,
+                configured_context,
+                conversation_context,
+                task_context=task_context,
+                choice_context=choice_context,
+                response_schema=response_schema,
+                previous_rejection={
+                    "code": "invalid_synthesis_response",
+                    "repair": (
+                        "Return one JSON object matching the required schema, not "
+                        "plain text or Markdown outside the object. For a data "
+                        "answer, cite only eligible evidence_ids supplied here."
+                    ),
                 },
             )
         except (

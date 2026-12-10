@@ -42,7 +42,7 @@ from general_manager.api.graphql_descriptions import (
 )
 from general_manager.chat.query_parameter_feedback import QueryParameterFeedback
 from general_manager.api.graphql_filter_contract import (
-    public_filter_contracts,
+    _capture_filter_contract_batch,
     public_population_contract,
 )
 from general_manager.api.graphql_value_contract import public_value_contracts
@@ -589,26 +589,34 @@ def _copy_contract_schema(
         if is_object_type(named)
         for field in fields.values()
     }
+    # Wide generated filter inputs carry metadata for many fields. Index the
+    # visible identities once per type instead of rescanning for each entry.
+    visible_field_ids = {
+        named.name: {id(field) for field in fields.values()}
+        for named, fields in selected.values()
+        if is_input_object_type(named) or is_object_type(named)
+    }
     captured_filters = {
         identity: contract
-        for named, fields in selected.values()
-        if is_input_object_type(named)
-        for identity, contract in public_filter_contracts(named).items()
-        if any(id(field) == identity for field in fields.values())
+        for named, filters in _capture_filter_contract_batch(
+            named for named, _ in selected.values() if is_input_object_type(named)
+        )
+        for identity, contract in filters.items()
+        if identity in visible_field_ids[named.name]
     }
     captured_parameters = {
         identity: contract
-        for named, fields in selected.values()
+        for named, _ in selected.values()
         if is_input_object_type(named)
         for identity, contract in public_parameter_contracts(named).items()
-        if any(id(field) == identity for field in fields.values())
+        if identity in visible_field_ids[named.name]
     }
     captured_values = {
         identity: contract
-        for named, fields in selected.values()
+        for named, _ in selected.values()
         if is_object_type(named)
         for identity, contract in public_value_contracts(named).items()
-        if any(id(field) == identity for field in fields.values())
+        if identity in visible_field_ids[named.name]
     }
     captured_populations = {
         id(field): public_population_contract(

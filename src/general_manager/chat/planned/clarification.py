@@ -14,6 +14,7 @@ QUESTIONS = {
         "forecast_method": "Which forecast method should I use?",
         "future_pricing": "Which future prices or pricing assumptions should I use?",
         "reporting_currency": "Which reporting currency should I use?",
+        "source_edition": "Which edition should I use? Please give its month or publication date.",
     },
     "de": {
         "criterion": "Welches Kriterium soll ich verwenden?",
@@ -26,6 +27,7 @@ QUESTIONS = {
         "forecast_method": "Welche Prognosemethode soll ich verwenden?",
         "future_pricing": "Welche zukünftigen Preise oder Preisannahmen soll ich verwenden?",
         "reporting_currency": "Welche Berichtswährung soll ich verwenden?",
+        "source_edition": "Welche Ausgabe soll ich verwenden? Bitte nenne den Monat oder das Veröffentlichungsdatum.",
     },
     "fr": {
         "criterion": "Quel critère dois-je utiliser ?",
@@ -38,8 +40,10 @@ QUESTIONS = {
         "forecast_method": "Quelle méthode de prévision dois-je utiliser ?",
         "future_pricing": "Quels prix futurs ou quelles hypothèses de prix dois-je utiliser ?",
         "reporting_currency": "Quelle devise de présentation dois-je utiliser ?",
+        "source_edition": "Quelle édition dois-je utiliser ? Indiquez son mois ou sa date de publication.",
     },
 }
+PLANNER_CLARIFICATION_LANGUAGES = tuple(QUESTIONS)
 CLARIFICATION_REQUIREMENTS = tuple(QUESTIONS["en"])
 CLARIFICATION_SCHEMA = {
     "type": "object",

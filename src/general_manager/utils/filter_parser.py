@@ -15,6 +15,7 @@ LookupName = Literal[
     "gt",
     "gte",
     "contains",
+    "icontains",
     "startswith",
     "endswith",
     "in",
@@ -41,6 +42,7 @@ _SUPPORTED_LOOKUPS: frozenset[LookupName] = frozenset(
         "gt",
         "gte",
         "contains",
+        "icontains",
         "startswith",
         "endswith",
         "in",
@@ -267,8 +269,9 @@ def apply_lookup(value_to_check: object, lookup: str, filter_value: object) -> b
     """Evaluate one supported lookup operation against a candidate value.
 
     Supported lookups are ``exact``, ``lt``, ``lte``, ``gt``, ``gte``,
-    ``contains``, ``startswith``, ``endswith``, and ``in``. String operations
-    are case-sensitive and only match when both operands are strings;
+    ``contains``, ``icontains``, ``startswith``, ``endswith``, and ``in``. String
+    operations only match when both operands are strings. ``icontains`` compares
+    casefolded text; the other string operations are case-sensitive;
     ``contains`` evaluates ``filter_value in value_to_check``. ``in`` accepts
     non-string containers such as lists, tuples, sets, and ranges; strings and
     bytes are rejected as membership containers to avoid accidental substring
@@ -301,6 +304,11 @@ def apply_lookup(value_to_check: object, lookup: str, filter_value: object) -> b
             if not isinstance(filter_value, str):
                 return False
             return filter_value in value_to_check
+        elif lookup == "icontains" and isinstance(value_to_check, str):
+            return (
+                isinstance(filter_value, str)
+                and filter_value.casefold() in value_to_check.casefold()
+            )
         elif lookup == "startswith" and isinstance(value_to_check, str):
             if not isinstance(filter_value, str):
                 return False

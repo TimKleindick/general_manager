@@ -237,6 +237,12 @@ def test_scheduler_audit_hashes_planner_task_lineage_for_every_sink() -> None:
         ValidatedPlan("read", (root,)), _settings(), user_text="show parts"
     )
 
+    current_time = [100.0]
+
+    def execute_tool(*_args):
+        current_time[0] += 0.125
+        return {"status": "success", "data": []}
+
     events = asyncio.run(
         _collect(
             iter_planned_read_events(
@@ -245,10 +251,11 @@ def test_scheduler_audit_hashes_planner_task_lineage_for_every_sink() -> None:
                 conversation=None,
                 messages=[],
                 callbacks=SchedulerCallbacks(
-                    execute_tool=lambda *_args: {"status": "success", "data": []},
+                    execute_tool=execute_tool,
                     emit_audit_event=lambda event_type,
                     payload: legacy_audit_events.append((event_type, payload)),
                 ),
+                clock=lambda: current_time[0],
             )
         )
     )
@@ -266,6 +273,70 @@ def test_scheduler_audit_hashes_planner_task_lineage_for_every_sink() -> None:
         for event_type, payload in legacy_audit_events
         if event_type in {"planned_tool_call", "planned_tool_result"}
     } == {child_hash}
+
+    (tool_result,) = (
+        event
+        for event in PLANNED_AUDIT_EVENTS
+        if event["event_type"] == "planned_tool_result"
+    )
+    assert tool_result["tool_wait_ms"] == 0
+    assert tool_result["tool_execution_ms"] == 125
+
+
+def test_scheduler_times_backend_slot_wait_without_counting_cached_reads() -> None:
+    current_time = [100.0]
+    tool_started_waiting = asyncio.Event()
+    release_slot = asyncio.Event()
+    audit: list[dict[str, object]] = []
+
+    class Gate:
+        async def __aenter__(self) -> None:
+            tool_started_waiting.set()
+            await release_slot.wait()
+
+        async def __aexit__(self, *_args: object) -> None:
+            pass
+
+    def execute_tool(*_args):
+        current_time[0] += 0.125
+        return {"status": "success", "data": []}
+
+    async def run() -> None:
+        task = _task("tool_timing")
+        runner = _Runner(
+            prepared=PreparedPlannedTurn.for_plan(
+                ValidatedPlan("read", (task,)), _settings(), user_text="show parts"
+            ),
+            scope={},
+            conversation=None,
+            messages=[],
+            callbacks=SchedulerCallbacks(
+                execute_tool=execute_tool,
+                emit_audit_event=lambda kind, payload: audit.append(payload)
+                if kind == "planned_tool_result"
+                else None,
+            ),
+            deadline=120.0,
+            clock=lambda: current_time[0],
+            tool_semaphore=cast(asyncio.Semaphore, Gate()),
+        )
+        runtime = runner.runtimes[task.task_id]
+        args = {"manager": "PartManager", "fields": ["name"]}
+        first = asyncio.create_task(
+            runner.execute_tool(runtime, ToolCallEvent("first", "query", args))
+        )
+        await tool_started_waiting.wait()
+        current_time[0] += 0.25
+        release_slot.set()
+        await first
+        await runner.execute_tool(runtime, ToolCallEvent("again", "query", args))
+
+    asyncio.run(run())
+    first, cached = audit
+    assert (first["tool_wait_ms"], first["tool_execution_ms"]) == (250, 125)
+    assert cached["duplicate"] is True
+    assert "tool_wait_ms" not in cached
+    assert "tool_execution_ms" not in cached
 
 
 @override_settings(
@@ -3551,3 +3622,76 @@ def test_planned_terminal_event_matrix(
         assert not any(event["type"] == "done" for event in events)
         assert not any(event["type"] == "text_chunk" for event in events)
         assert "Ungrounded" not in json.dumps(events)
+
+
+@pytest.mark.parametrize(
+    ("payload", "outcome"),
+    [
+        ({"data": [], "complete": True, "has_more": False, "total_count": 0}, True),
+        ({"data": [], "complete": False, "has_more": False, "total_count": 0}, False),
+        ({"data": [], "complete": True, "has_more": True, "total_count": 12}, False),
+        (
+            {
+                "data": [{"value": 0}],
+                "complete": True,
+                "has_more": False,
+                "total_count": 1,
+            },
+            False,
+        ),
+    ],
+)
+def test_empty_source_can_satisfy_non_count_aggregate_without_inventing_a_value(
+    monkeypatch, payload, outcome
+):
+    task = replace(
+        _task("sale"),
+        requirements=(
+            EvidenceRequirement(
+                "query", "query", "source rows for selected category", None
+            ),
+            EvidenceRequirement(
+                "amount", "calculation", "sum of selected values", "sum"
+            ),
+        ),
+        completion_criteria=("query", "amount"),
+    )
+    monkeypatch.setattr(
+        _Executor,
+        "responses_by_task",
+        {
+            "sale": [
+                ToolCallEvent(
+                    "read",
+                    "query",
+                    {
+                        "manager": "Ledger",
+                        "filters": {"category_Exact": "A"},
+                        "fields": ["value"],
+                    },
+                ),
+                {"action": "complete", "evidence_ids": ["sale:query:1"]},
+            ]
+        },
+    )
+    answer = "No matching records; the amount cannot be determined."
+    monkeypatch.setattr(
+        _Executor, "responses", [{"answer": answer, "evidence_ids": ["sale:query:1"]}]
+    )
+    prepared = PreparedPlannedTurn.for_plan(
+        ValidatedPlan("read", (task,)),
+        _settings(),
+        user_text="What is the total amount for category A?",
+    )
+    events = asyncio.run(
+        _collect(
+            iter_planned_read_events(
+                prepared,
+                scope={},
+                conversation=None,
+                messages=[],
+                callbacks=SchedulerCallbacks(execute_tool=lambda *_: payload),
+            )
+        )
+    )
+    assert ({"type": "text_chunk", "content": answer} in events) is outcome

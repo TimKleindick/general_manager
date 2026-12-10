@@ -19,6 +19,7 @@ LookupOperator = Literal[
     "lt",
     "lte",
     "contains",
+    "icontains",
     "startswith",
     "endswith",
     "regex",
@@ -26,7 +27,18 @@ LookupOperator = Literal[
 
 EXACT_OPERATORS = frozenset({"eq"})
 SCAN_OPERATORS = frozenset(
-    {"in", "gt", "gte", "lt", "lte", "contains", "startswith", "endswith", "regex"}
+    {
+        "in",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "contains",
+        "icontains",
+        "startswith",
+        "endswith",
+        "regex",
+    }
 )
 SUPPORTED_LOOKUP_OPERATORS = EXACT_OPERATORS | SCAN_OPERATORS
 UNDEFINED = object()
@@ -403,6 +415,13 @@ def matches_lookup_value(operator: str, value: object, stored_value: object) -> 
         if operator == "lt":
             return comparable < threshold
         return comparable <= threshold
+    if operator == "icontains":
+        literal = _json_loads_val_key(stored_value)
+        return (
+            isinstance(value, str)
+            and isinstance(literal, str)
+            and literal.casefold() in value.casefold()
+        )
     if operator in {"contains", "startswith", "endswith", "regex"}:
         if value is None:
             return False

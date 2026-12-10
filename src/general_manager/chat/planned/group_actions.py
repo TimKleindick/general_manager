@@ -1,10 +1,14 @@
 """Expand explicitly selected complete queries into ordinary bound group sums."""
 
 from collections.abc import Mapping, Sequence
-import json
 from typing import NoReturn
 
-from general_manager.chat.planned.calculation_scope import group_key
+from general_manager.chat.planned.calculation_scope import (
+    grouped_rollup_paths,
+    has_child_group,
+    selected_child_groups,
+    selected_root_groups,
+)
 from general_manager.chat.planned.calculations import CalculationError
 from general_manager.chat.planned.evidence import EvidenceStore
 from general_manager.chat.planned.models import PlannedTask
@@ -89,13 +93,33 @@ def expand_group_calculations(
                 _invalid(
                     "Group sums require a nonempty verified complete root query population."
                 )
-            groups: dict[str, list[int]] = {}
-            for row_index, row in enumerate(rows):
-                key = json.dumps(
-                    group_key(row, binding), sort_keys=True, allow_nan=False
+            if has_child_group(binding):
+                if "*" not in binding.value_path:
+                    _invalid("child grouping requires a value in the same child list.")
+                anchor_length = binding.value_path.index("*") + 3
+                operand_sets = (
+                    [
+                        [list(path) for path in paths]
+                        for _, paths in grouped_rollup_paths(rows, binding)
+                    ]
+                    if binding.combine_groups or binding.rollup_prefix is not None
+                    else [
+                        [list(paths[0][:anchor_length])]
+                        for paths in selected_child_groups(rows, binding).values()
+                    ]
                 )
-                groups.setdefault(key, []).append(row_index)
-            for indices in groups.values():
+            else:
+                groups = selected_root_groups(rows, binding)
+                operand_sets = [
+                    [["data", indices[0]]]
+                    if "*" in binding.value_path
+                    else [
+                        ["data", row_index, *binding.value_path]
+                        for row_index in indices
+                    ]
+                    for indices in groups.values()
+                ]
+            for paths in operand_sets:
                 actions.append(
                     (
                         request_index,
@@ -106,9 +130,9 @@ def expand_group_calculations(
                             "operands": [
                                 {
                                     "evidence_id": record.evidence_id,
-                                    "path": ["data", row_index, *binding.value_path],
+                                    "path": path,
                                 }
-                                for row_index in indices
+                                for path in paths
                             ],
                         },
                     )

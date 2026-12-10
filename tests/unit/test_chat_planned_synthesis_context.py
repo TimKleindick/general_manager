@@ -232,7 +232,13 @@ def test_configured_instruction_retains_role_and_phase_contract_on_fallback():
     context = "Answer concisely in German using the configured business vocabulary."
     references, messages, _, _ = _run(context, fallback=True)
     assert len(references) == 2
-    assert references[0] == references[1]
+    assert "previous_rejection" not in references[0]
+    assert references[1]["previous_rejection"]["code"] == "invalid_synthesis_response"
+    assert references[0] == {
+        key: value
+        for key, value in references[1].items()
+        if key != "previous_rejection"
+    }
     for reference, call in zip(references, messages, strict=True):
         assert reference["configured_context"]["text"] == context
         assert call[0].role == "system" and call[0].content == context

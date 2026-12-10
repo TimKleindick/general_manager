@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -319,6 +320,9 @@ def siwc_factory(transport: Any) -> ProviderFactory:
     """Bind terminal failure to this run while keeping each role's history private."""
     from experiments.siwc_eval.provider import Provider
     from experiments.siwc_eval.suite import MediumTransport
+    from general_manager.chat.planned.provider_calls import (
+        EVIDENCE_DEADLINE_CANCELLATION,
+    )
 
     terminal_error: BaseException | None = None
 
@@ -364,7 +368,16 @@ def siwc_factory(transport: Any) -> ProviderFactory:
                     async for event in events:
                         yield event
             except BaseException as error:
-                if self.provider.stopped and terminal_error is None:
+                scoped_deadline = (
+                    isinstance(error, asyncio.CancelledError)
+                    and len(error.args) == 1
+                    and error.args[0] is EVIDENCE_DEADLINE_CANCELLATION
+                )
+                if (
+                    self.provider.stopped
+                    and terminal_error is None
+                    and not scoped_deadline
+                ):
                     terminal_error = error
                 raise
 

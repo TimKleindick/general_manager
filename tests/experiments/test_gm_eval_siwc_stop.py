@@ -18,6 +18,7 @@ from experiments.siwc_eval.errors import EvalError
 from general_manager.chat.planned.budget import RoundBudget
 from general_manager.chat.planned.config import get_planned_chat_settings
 from general_manager.chat.planned.planner import InvalidPlanError, plan_request
+from general_manager.chat.planned.provider_calls import EVIDENCE_DEADLINE_CANCELLATION
 from general_manager.chat.providers.base import Message
 
 
@@ -275,3 +276,117 @@ def test_cancellation_latches_factory_and_closes_transport():
 
     asyncio.run(run())
     assert transport.starts == transport.closed == 1
+
+
+def test_evidence_deadline_does_not_cancel_an_independent_synthesis():
+    started = asyncio.Event()
+    calls = []
+
+    class ScopedTimeoutTransport:
+        async def stream(self, body):
+            calls.append(body["model"])
+            if body["model"] == "executor":
+                started.set()
+                await asyncio.Future()
+            yield _completed("Preserved evidence")
+
+    factory = siwc_factory(ScopedTimeoutTransport())
+
+    async def run():
+        task = asyncio.create_task(_collect(factory({"model": "executor"})))
+        await started.wait()
+        task.cancel(EVIDENCE_DEADLINE_CANCELLATION)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await _collect(factory({"model": "synthesizer"}))
+
+    asyncio.run(run())
+    assert calls == ["executor", "synthesizer"]
+
+
+def test_scheduler_can_finalize_grounded_partial_after_evidence_deadline(settings):
+    from general_manager.chat.planned.models import ValidatedPlan
+    from general_manager.chat.planned.scheduler import (
+        PreparedPlannedTurn,
+        SchedulerCallbacks,
+        iter_planned_read_events,
+    )
+    from tests.unit.test_chat_planned_scheduler import _task
+
+    settings.GENERAL_MANAGER = {"CHAT": make_profile().chat_settings()}
+    calls = []
+
+    class Replay:
+        async def stream(self, body):
+            for item in body["input"]:
+                content = item.get("content", "")
+                if not isinstance(content, str) or not content.startswith(
+                    "REFERENCE_DATA="
+                ):
+                    continue
+                data = json.loads(content.split("=", 1)[1])
+                name = data["task"]["task_id"]
+                calls.append(name)
+                if name == "slow":
+                    await asyncio.Future()
+                    return
+                if calls.count(name) == 1:
+                    yield {
+                        "type": "response.completed",
+                        "response": {
+                            "status": "completed",
+                            "output": [
+                                {
+                                    "type": "function_call",
+                                    "name": "query",
+                                    "call_id": "read-fast",
+                                    "arguments": '{"manager":"Ledger","fields":["value"]}',
+                                }
+                            ],
+                        },
+                    }
+                else:
+                    yield _completed(
+                        '{"action":"complete","evidence_ids":["fast:query:1"]}'
+                    )
+                return
+            calls.append("synthesis")
+            yield _completed(
+                '{"answer":"The verified value is 10.","evidence_ids":["fast:query:1"]}'
+            )
+
+    async def run():
+        plan = ValidatedPlan("read", (_task("fast"), _task("slow")))
+        prepared = PreparedPlannedTurn.for_plan(
+            plan,
+            get_planned_chat_settings(),
+            user_text="Compare two sources",
+            evidence_deadline=asyncio.get_running_loop().time() + 0.75,
+        )
+        with bind_provider_factory(siwc_factory(Replay()), TraceRecorder()):
+            return [
+                event
+                async for event in iter_planned_read_events(
+                    prepared,
+                    scope={},
+                    conversation=None,
+                    messages=[],
+                    callbacks=SchedulerCallbacks(
+                        execute_tool=lambda *_: {
+                            "data": [{"value": 10}],
+                            "total_count": 1,
+                            "has_more": False,
+                        }
+                    ),
+                )
+            ]
+
+    events = asyncio.run(run())
+    assert calls.count("slow") == 1
+    assert calls.count("synthesis") == 1
+    assert {"type": "text_chunk", "content": "The verified value is 10."} in events
+    assert events[-1]["orchestration"] == {
+        "status": "partial",
+        "coverage": {"resolved": 1, "total": 2},
+        "unresolved": [{"task_id": "slow", "reason": "deadline_exceeded"}],
+    }

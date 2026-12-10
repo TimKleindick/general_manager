@@ -129,3 +129,50 @@ def test_irrelevant_metadata_is_omitted_without_changing_contract(
     assert_valid_schema(schema)
     observed = inspect_manager_schema("Part", view="full")
     assert observed == before
+
+
+def test_wide_filter_metadata_uses_one_membership_scan(monkeypatch):
+    """Cold contract capture must not rescan visible fields for each descriptor."""
+    from general_manager.chat import graphql_contract as contract
+
+    width = 64
+    schema = build_schema(
+        "input WideFilter { "
+        + " ".join(f"field{idx}: String" for idx in range(width))
+        + " } type Query { results(filter: WideFilter): String }"
+    )
+    scans = 0
+
+    class CountedFields(dict):
+        def values(self):
+            nonlocal scans
+            scans += 1
+            return super().values()
+
+    original = contract._contract_fields
+
+    def counted_fields(named, *args, **kwargs):
+        fields = original(named, *args, **kwargs)
+        return CountedFields(fields) if named.name == "WideFilter" else fields
+
+    def filter_contracts(named):
+        return {
+            id(field): {"description": name} for name, field in named.fields.items()
+        }
+
+    monkeypatch.setattr(contract, "_contract_fields", counted_fields)
+    monkeypatch.setattr(
+        contract,
+        "_capture_filter_contract_batch",
+        lambda natives: ((named, filter_contracts(named)) for named in natives),
+    )
+
+    captured = contract._copy_contract_schema(
+        schema, roots=("results",), compile_all=True
+    )
+    fields = captured.get_type("WideFilter").fields
+    assert len(fields) == width
+    assert fields["field0"]._contract_argument_info["filter_contract"] == {
+        "description": "field0"
+    }
+    assert scans <= 3

@@ -29,6 +29,11 @@ from general_manager.chat.providers.base import (
 )
 
 
+# An internal executor deadline cancels one operation, not the entire turn.
+# Identity prevents unrelated cancellation payloads from impersonating it.
+EVIDENCE_DEADLINE_CANCELLATION = object()
+
+
 class InvalidProviderRoundError(ValueError):
     """Raised when a provider stream cannot represent one planned round."""
 

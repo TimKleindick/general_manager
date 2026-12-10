@@ -93,8 +93,9 @@ use the same policy when their derivations are verified again.
 
 
 An explicit calculation requirement with `binding=null` is valid pending work.
-It must acquire an exact binding through `bind_calculation` before calculation
-or completion. The executor context includes `deferred_calculations` and
+It must acquire an exact binding before calculation or completion. Use
+`bind_calculation` on its own or pass the binding to `calculate_groups` for an
+ordinary direct query sum. The executor context includes `deferred_calculations` and
 `deferred_calculation_context_version=gm.deferred-calculations/1` while such work
 exists.
 
@@ -141,9 +142,22 @@ requirement and the exact query evidence explicitly:
 Each requirement appears once and retains its immutable binding. Its sole
 source must be an earlier query requirement of the same task, and the selected
 query must already be linked to that source. The runtime chooses no query,
-field, unit or binding. Deferred bindings require an explicit successful
-`bind_calculation` first. An ordinary queried scalar only needs an aggregate
-when a declared requirement requests one.
+field, unit or binding. For a deferred ordinary direct query sum, a request
+may include the exact `binding` alongside `requirement_id` and
+`query_evidence_id`. The runtime applies the same binding and calculation
+checks in that order. If any request fails, neither a new binding nor a
+calculation receipt from the action is retained. An already bound requirement
+cannot be bound again. Other deferred calculations still use
+`bind_calculation` separately. An ordinary queried scalar only needs an
+aggregate when a declared requirement requests one.
+
+Recalculating the exact same bound operands reuses the already linked
+receipt, after running the original validation. If a completion is missing
+groups and the task already owns an unambiguous set of verified receipts
+for those groups from the same query population, the diagnostic may return
+their IDs in `available_evidence_ids`. The executor must explicitly select
+them and pass the ordinary completion checks. No receipts are adopted
+automatically, and a partial query cannot create a missing receipt.
 
 The root `data` array must be nonempty, have `complete=true` and `has_more=false`,
 and have an integer `total_count` equal to the number of rows. Group keys use

@@ -323,3 +323,24 @@ def test_synthesis_rejects_duplicate_keys_and_trailing_data(response: str) -> No
         asyncio.run(
             synthesize_answer("show parts", _store(), {}, _settings(), RoundBudget(()))
         )
+
+
+def test_synthesis_fallback_receives_static_format_correction() -> None:
+    _SynthesisProvider.calls.clear()
+    malformed_text = "A paragraph, not a JSON response. Untrusted text marker."
+    _SynthesisProvider.responses = [
+        malformed_text,
+        json.dumps({"answer": "No parts found.", "evidence_ids": ["ev-query-1"]}),
+    ]
+
+    result = asyncio.run(
+        synthesize_answer("show parts", _store(), {}, _settings(), RoundBudget(()))
+    )
+
+    assert result.evidence_ids == ("ev-query-1",)
+    assert len(_SynthesisProvider.calls) == 2
+    assert "invalid_synthesis_response" not in repr(_SynthesisProvider.calls[0])
+    fallback = repr(_SynthesisProvider.calls[1])
+    assert "invalid_synthesis_response" in fallback
+    assert "evidence_ids" in fallback
+    assert malformed_text not in fallback

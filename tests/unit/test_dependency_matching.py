@@ -56,6 +56,7 @@ def test_operator_sets_classify_exact_and_scan_lookups() -> None:
             "lt",
             "lte",
             "contains",
+            "icontains",
             "startswith",
             "endswith",
             "regex",
@@ -279,3 +280,14 @@ def stable_json(value: object) -> str:
     import json
 
     return json.dumps(value, sort_keys=True)
+
+
+def test_case_insensitive_contains_lookup_preserves_path_and_matches_changes():
+    assert lookup_spec_from_key("customer__name__icontains") == LookupSpec(
+        lookup="customer__name__icontains",
+        attr_path=("customer", "name"),
+        operator="icontains",
+    )
+    assert matches_lookup_value("icontains", "Alpha", '"LPH"')
+    assert not matches_lookup_value("icontains", "Beta", '"LPH"')
+    assert not matches_lookup_value("icontains", None, '"LPH"')

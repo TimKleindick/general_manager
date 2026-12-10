@@ -29,7 +29,10 @@ from general_manager.chat.planned.models import (
     CALCULATION_OPERATIONS,
     CalculationBinding,
 )
-from general_manager.chat.planned.calculation_scope import calculation_scope
+from general_manager.chat.planned.calculation_scope import (
+    calculation_scope,
+    expand_child_group_anchor,
+)
 
 
 class CalculationError(ValueError):
@@ -217,12 +220,27 @@ def calculate_evidence(
 
     resolver = _OperandResolver(store, task_id, require_linked)
     normalized_operands = list(operands)
+    child_reduction = (
+        binding is not None
+        and binding.value_path is not None
+        and "*" in binding.value_path
+        and binding.conversion is None
+    )
+    if child_reduction:
+        assert binding is not None
+        normalized_operands = expand_child_group_anchor(
+            normalized_operands, store, task_id, binding
+        )
     if operation == "sum_products" and (binding is None or binding.conversion is None):
         _calculation_error("sum_products evidence requires a source-bound conversion.")
     verified_scope = (
         calculation_scope(operation, normalized_operands, store, task_id, binding)
         if binding is not None
-        and (binding.conversion is not None or binding.cross_query is not None)
+        and (
+            binding.conversion is not None
+            or binding.cross_query is not None
+            or child_reduction
+        )
         else None
     )
     values = [resolver.resolve(operand) for operand in normalized_operands]

@@ -663,7 +663,7 @@ def test_executor_accounts_provider_failure_usage_without_tool_execution(
 @pytest.mark.parametrize(
     "code", ["provider_failed", "deadline_exceeded", "synthesis_failed"]
 )
-def test_planned_model_declared_technical_codes_remain_model_failures(
+def test_invalid_technical_block_can_recover_to_a_factual_model_failure(
     monkeypatch, code
 ):
     from tests.unit.test_chat_planned_scheduler import _Executor, _settings, _task
@@ -674,7 +674,12 @@ def test_planned_model_declared_technical_codes_remain_model_failures(
     monkeypatch.setattr(
         _Executor,
         "responses_by_task",
-        {"task_1": [{"action": "block", "reason": code}]},
+        {
+            "task_1": [
+                {"action": "block", "reason": code},
+                {"action": "block", "reason": "manager_unresolved"},
+            ]
+        },
     )
     monkeypatch.setattr(_Executor, "responses", [])
 
@@ -708,7 +713,13 @@ def test_planned_model_declared_technical_codes_remain_model_failures(
                 role_overrides=planned_role_overrides(case),
             )
         )
-    assert result.error == code
+    assert result.error == "manager_unresolved"
+    terminal = next(
+        event
+        for event in trace.as_dict()["events"]
+        if event["event_type"] == "planned_terminal"
+    )
+    assert terminal["reason_origin"] == "model_declared_block"
     assert result.failure_category == "model_task_failure"
     assert not result.passed
     assert result.status == "fail"

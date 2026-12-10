@@ -92,3 +92,32 @@ def test_each_output_observation_rechecks_changed_source_inputs(
         change.setattr(owner.Interface.input_fields["id"], "type", str)
         assert not graphql_value_contract.public_value_contracts(native)
     assert graphql_value_contract.public_value_contracts(native) == expected
+
+
+def test_filter_batch_validates_shared_input_once_and_rechecks_next_capture(
+    category_schema, monkeypatch
+):
+    """Reuse successful recursive checks only within one immutable capture."""
+    schema = GraphQL._schema.graphql_schema
+    native = get_named_type(
+        schema.query_type.fields["exposedItems"].args["filter"].type
+    )
+    original = graphql_filter_contract._input_container_valid
+    calls = []
+
+    def counted(value):
+        if value is native:
+            calls.append(value)
+        return original(value)
+
+    monkeypatch.setattr(graphql_filter_contract, "_input_container_valid", counted)
+    capture = graphql_filter_contract._capture_filter_contract_batch
+    first = list(capture([native, native]))
+    assert first[0] == first[1] and first[0][1]
+    assert len(calls) == 1
+
+    owner = GraphQL.manager_registry[category_schema.manager]
+    with monkeypatch.context() as change:
+        change.setattr(owner.Interface.input_fields["id"], "type", str)
+        assert not next(capture([native]))[1]
+    assert next(capture([native])) == first[0]

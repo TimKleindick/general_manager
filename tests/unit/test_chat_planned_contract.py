@@ -102,6 +102,8 @@ def test_named_selection_targets_need_independent_query_evidence_even_when_empty
     from general_manager.chat.planned.synthesis import _SYNTHESIS_INSTRUCTION
 
     assert "Resolve each named selection target" in contract.PLAN_INSTRUCTION
+    assert "that refers to a live entity" in contract.PLAN_INSTRUCTION
+    assert "do not require a separate master-record lookup" in contract.PLAN_INSTRUCTION
     assert "even when the requested result is empty" in contract.PLAN_INSTRUCTION
     assert (
         "An explanatory entity cannot replace a requested target"
