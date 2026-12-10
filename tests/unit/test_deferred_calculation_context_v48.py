@@ -85,7 +85,7 @@ def test_deferred_action_is_explicit_but_no_binding_or_operation_is_chosen():
         {
             "requirement_id": "total",
             "operation": "sum",
-            "required_action": "bind_calculation",
+            "binding_actions": ["bind_calculation", "calculate_groups"],
             "binding_validated": False,
             "possible_source_requirements": [
                 {"requirement_id": "identity", "kind": "query", "evidence_ids": []},
@@ -110,10 +110,9 @@ def test_future_schema_and_path_requirements_are_not_source_candidates():
 @pytest.mark.parametrize("linked,owner", [(False, None), (False, "other-task")])
 def test_unlinked_and_foreign_evidence_are_not_suggested(linked, owner):
     t = task()
-    sources = context(t, store(t, linked=linked, owner=owner))[0][
-        "possible_source_requirements"
-    ]
-    assert all(s["evidence_ids"] == [] for s in sources)
+    value = context(t, store(t, linked=linked, owner=owner))[0]
+    assert all(s["evidence_ids"] == [] for s in value["possible_source_requirements"])
+    assert value["binding_actions"] == ["bind_calculation"]
 
 
 def test_source_absence_is_explicit_and_never_claimed_as_ready():
@@ -130,7 +129,9 @@ def test_partial_query_is_reference_only_and_cannot_bind():
 
     t = task()
     e = store(t, complete=False)
-    assert context(t, e)[0]["binding_validated"] is False
+    pending = context(t, e)[0]
+    assert pending["binding_validated"] is False
+    assert pending["binding_actions"] == ["bind_calculation"]
     binding = CalculationBinding(("rows",), ("quantity",), unit_path=("unit",))
     with pytest.raises(CalculationError):
         validate_calculation_binding_evidence(t, "total", binding, e)

@@ -34,33 +34,26 @@ CALCULATION_EVIDENCE_RULE = (
     "Match this task's "
     "calculation requirement and operation. count takes one collection operand; "
     "difference, ratio and percentage take two numeric operands. Other operations "
-    "take at least one numeric value, optionally from one sequence. Values must "
+    "take at least one numeric value, optionally from one sequence; a whole query row is not a numeric operand. Values must "
     "be finite numbers; division by zero is invalid. Respect the declared source, "
     "group and unit binding; query reductions include every row of one complete "
     "group. Use calculate_batch for related calculations: all are validated before "
-    "any evidence is committed. For already bound ordinary direct query sum requirements, "
-    "use calculate_groups with explicit requests naming requirement_id and query_evidence_id "
-    "to calculate each group in the binding scope without enumerating operand paths. Each request "
-    "selects one linked query for its declared source; all groups and requests are "
-    "validated before any evidence is committed. This action does not select queries, "
-    "assign bindings or infer units. Request independent read tools together when possible; "
+    "any evidence is committed. Request independent read tools together when possible; "
     "the runtime executes those calls in their supplied order. "
     "A queried scalar needs no singleton sum unless a "
-    "declared aggregate requirement needs that group result. For a deferred binding=null, "
-    "inspect schema/query evidence, then use bind_calculation with the exact source/field/group "
-    "binding before calculation. A binding is assigned once and cannot be changed."
+    "declared aggregate requirement needs that group result. For a deferred binding=null, use the "
+    "allowed binding_actions and exact source/field/group binding from the inspected evidence. "
+    "A binding is assigned once and cannot be changed."
     " multiply is binary numeric multiplication, without inferred units. sum_products "
     "requires an explicit conversion binding from complete current query/schema "
     "evidence; operands alternate each row's quantity then its observed factor, "
-    "in original group-row order. Numeric field names and raw unit strings do not "
-    "prove dimensions. Explicit cross_query supports only difference of two exact ordered "
+    "in original group-row order. Explicit cross_query supports only difference of two exact ordered "
     "direct complete ungrouped query sum calculation IDs. Require current full or selected "
     "detail schema definitions for all output/input paths, the same typed entity identity "
     "and gte/lt UTC interval, declared executable quantity units, and stable original "
     "query-time schema witnesses. Extra predicates, empty sums, conversions and chained "
     "cross-query predecessors are unsupported. Legacy different-query bindings remain "
-    "incompatible. Numeric field names and raw unit strings do not "
-    "prove dimensions. Every factor origin needs its observed same-object constructor "
+    "incompatible. Every factor origin needs its observed same-object constructor "
     "identity_contract and own exposed schema. No scalar broadcasting or invented factors."
 )
 _MAX_DIAGNOSTIC_CHARACTERS = 1024
@@ -220,18 +213,29 @@ def executor_action_schema(*, bind_group_sums: bool = False) -> dict[str, Any]:
             },
         }
     }
+    group_sum_admission = (
+        "For a deferred ordinary direct sum whose binding_actions includes calculate_groups, "
+        "include the exact binding in the same request. "
+        "Other deferred operations use bind_calculation first. "
+        if bind_group_sums
+        else "Deferred requirements must be bound before using this action. "
+    )
     properties["calculate_groups"] = {
         "requests": {
             "type": "array",
             "minItems": 1,
             "uniqueItems": True,
             "description": (
-                "Distinct already bound ordinary direct query sum requirements. "
-                "Explicitly select task-owned query evidence linked to each sole earlier "
-                "query source. Every bound group uses all its rows exactly once. "
-                "Without an explicit binding selection, use every observed group. "
-                "All requests commit atomically. Empty, partial, deferred, derived, "
-                "conversion and cross-query reductions are unsupported."
+                "Use calculate_groups for ordinary direct query sums of one earlier source. "
+                "Select the task-owned complete nonempty query_evidence_id linked to "
+                "each distinct requirement's bound source. Omit binding once it is assigned. "
+                "The runtime expands the bound value_path across the selected groups; "
+                "group_by=[] means one ungrouped total. Do not enumerate query rows as operands. "
+                "Select only the explicitly requested observed groups, or omit selected_groups "
+                "for every observed group. All requests validate every selected row exactly "
+                "once and commit atomically. Partial, empty, derived, conversion and cross-query "
+                "reductions are unsupported. Ground units in source evidence. "
+                + group_sum_admission
             ),
             "items": {
                 "type": "object",
@@ -246,15 +250,11 @@ def executor_action_schema(*, bind_group_sums: bool = False) -> dict[str, Any]:
     }
     if bind_group_sums:
         requests = properties["calculate_groups"]["requests"]
-        requests["description"] = (
-            "For a deferred ordinary direct sum, include binding with the exact source "
-            "paths and an explicit linked complete query_evidence_id. The runtime binds "
-            "and computes the group sums atomically. Omit binding for already bound sums."
-        )
         requests["items"]["properties"]["binding"] = deepcopy(
             CALCULATION_BINDING_SCHEMA
         )
     return {
+        "description": "Numeric field names and raw unit strings do not prove dimensions.",
         "oneOf": [
             {
                 "type": "object",
@@ -263,7 +263,7 @@ def executor_action_schema(*, bind_group_sums: bool = False) -> dict[str, Any]:
                 "properties": {"action": {"const": action}, **properties[action]},
             }
             for action, fields in EXECUTOR_ACTION_FIELDS.items()
-        ]
+        ],
     }
 
 
