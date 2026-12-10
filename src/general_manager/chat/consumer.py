@@ -395,23 +395,10 @@ class ChatConsumer(_ChatConsumerBase):
                 "user_message",
                 {"message": text, "session_key": self.session_key},
             )
-            messages = [Message(role="system", content=build_system_prompt())]
+            messages = [
+                Message(role=item["role"], content=item["content"]) for item in history
+            ]
             turn_state = TurnState.from_settings(get_chat_settings())
-            if self.conversation is not None:
-                from general_manager.chat.context import prepare_conversation_messages
-
-                messages = await prepare_conversation_messages(
-                    self.conversation,
-                    None,
-                    allow_summarization=False,
-                    scope=self.scope,
-                    turn_state=turn_state,
-                )
-            else:
-                messages.extend(
-                    Message(role=item["role"], content=item["content"])
-                    for item in history
-                )
             emit_chat_message_received(
                 user=self.scope.get("user"),
                 message=text,
@@ -708,13 +695,13 @@ class ChatConsumer(_ChatConsumerBase):
         callbacks = SchedulerCallbacks(enforce_rate_limit=enforce_chat_rate_limit)
         try:
             if self.conversation is not None:
-                from general_manager.chat.context import prepare_conversation_messages
+                from general_manager.chat.context import (
+                    prepare_conversation_messages,
+                    prepare_planned_conversation_messages,
+                )
 
-                planned_messages = await prepare_conversation_messages(
-                    self.conversation,
-                    None,
-                    allow_summarization=False,
-                    scope=self.scope,
+                planned_messages = await prepare_planned_conversation_messages(
+                    self.conversation
                 )
             planned_turn = await prepare_planned_turn(
                 text,
@@ -733,6 +720,11 @@ class ChatConsumer(_ChatConsumerBase):
                         turn_state=turn_state,
                     )
                     history = await self._load_history()
+                else:
+                    messages = [
+                        Message(role="system", content=build_system_prompt()),
+                        *messages,
+                    ]
                 await self._stream_provider_turn(
                     messages, history, tool_retries=0, turn_state=turn_state
                 )
