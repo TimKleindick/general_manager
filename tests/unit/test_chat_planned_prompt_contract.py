@@ -2,11 +2,16 @@
 
 from dataclasses import replace
 from hashlib import sha256
+import json
 
 import pytest
 
 from general_manager.chat.planned.evidence import EvidenceStore
-from general_manager.chat.planned.models import EvidenceRequirement, SchemaBinding
+from general_manager.chat.planned.models import (
+    CalculationBinding,
+    EvidenceRequirement,
+    SchemaBinding,
+)
 from general_manager.chat.planned.planner import _request_messages
 from general_manager.chat.planned.scheduler import _executor_messages
 from general_manager.chat.planned.synthesis import _messages
@@ -62,7 +67,7 @@ def role_messages(role):
         ("planner", "fad6ef5e3553472f5aa1117cd1cb47610503e275dd0f8a86a91acc98c6e2b4fe"),
         (
             "executor",
-            "fdea114765270dcc204246159437b201dbf17571b059543e48edd6399c9597ac",
+            "490cd19063722e4415001a36953bee9cf77cf747a28826c1870e60c88918bc81",
         ),
         (
             "synthesis",
@@ -166,3 +171,124 @@ def test_explicit_native_unit_conflict_does_not_require_speculative_conversion_w
         "different units do not prove that a suitable conversion is impossible"
         in planner
     )
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_deferred_group_binding_renders_only_compatible_action_paths(complete):
+    from general_manager.chat.planned.evidence import EvidenceRecord
+
+    task = replace(
+        _task("read"),
+        requirements=(
+            EvidenceRequirement("rows", "query", "Read complete quantities", None),
+            EvidenceRequirement(
+                "total", "calculation", "Sum quantities", "sum", binding_required=True
+            ),
+            EvidenceRequirement(
+                "other",
+                "calculation",
+                "Compare earlier results",
+                "difference",
+                binding_required=True,
+            ),
+        ),
+        completion_criteria=("rows", "total", "other"),
+    )
+    store = EvidenceStore()
+    store.add(
+        EvidenceRecord.create(
+            "q",
+            "read",
+            "query",
+            "query",
+            {},
+            {
+                "data": [{"entity": "West", "quantity": 3}],
+                "complete": complete,
+                "has_more": not complete,
+                "total_count": 1 if complete else 2,
+            },
+        ),
+        requirement=task.requirements[0],
+    )
+    messages = _executor_messages("Compare these figures", task, store)
+    wire = "\n".join(message.content for message in messages)
+    assert '"required_action":"bind_calculation"' not in wire.replace(" ", "")
+    assert "use bind_calculation before calculate or complete" not in wire
+    assert "assign bindings or infer units" not in wire
+    encoded = wire.replace(" ", "")
+    combined = '"binding_actions":["bind_calculation","calculate_groups"]'
+    assert encoded.count(combined) == int(complete)
+    assert (
+        "Other deferred operations use bind_calculation first." in wire
+        if complete
+        else combined not in encoded
+    )
+
+
+@pytest.mark.parametrize("already_bound", [False, True])
+def test_direct_sum_action_contract_includes_one_ungrouped_total(already_bound):
+    from general_manager.chat.planned.evidence import EvidenceRecord
+
+    task = replace(
+        _task("read"),
+        requirements=(
+            EvidenceRequirement("query", "query", "Read batches", None),
+            EvidenceRequirement(
+                "sum",
+                "calculation",
+                "Total the nested values",
+                "sum",
+                (
+                    CalculationBinding(("query",), ("batches", "*", "weight"))
+                    if already_bound
+                    else None
+                ),
+                binding_required=True,
+            ),
+        ),
+        completion_criteria=("query", "sum"),
+    )
+    store = EvidenceStore()
+    store.add(
+        EvidenceRecord.create(
+            "q",
+            "read",
+            "query",
+            "query",
+            {},
+            {
+                "data": [{"batches": [{"weight": 4}, {"weight": 8}]}],
+                "complete": True,
+                "has_more": False,
+                "total_count": 1,
+            },
+        ),
+        requirement=task.requirements[0],
+    )
+    messages = _executor_messages("Sum the weights", task, store)
+    payload = json.loads(messages[-1].content.removeprefix("REFERENCE_DATA="))
+    actions = {
+        branch["properties"]["action"]["const"]: branch["properties"]
+        for branch in payload["required_action_schema"]["oneOf"]
+    }
+    requests = actions["calculate_groups"]["requests"]
+    assert "group_by=[] means one ungrouped total" in requests["description"]
+    assert "The runtime expands the bound value_path" in requests["description"]
+    assert "Do not enumerate query rows as operands" in requests["description"]
+    assert ("binding" in requests["items"]["properties"]) is not already_bound
+    assert "Omit binding once it is assigned." in requests["description"]
+    assert (
+        '"action":"calculate","requirement_id":"id","operation":"sum"'
+        not in messages[0].content
+    )
+
+
+def test_executor_explains_unit_evidence_once_and_keeps_conversion_checks():
+    wire = "\n".join(message.content for message in role_messages("executor"))
+    assert (
+        wire.count("Numeric field names and raw unit strings do not prove dimensions.")
+        == 1
+    )
+    assert "explicit conversion binding" in wire
+    assert "No scalar broadcasting or invented factors." in wire
