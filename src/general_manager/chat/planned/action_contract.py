@@ -10,9 +10,11 @@ from general_manager.chat.planned.contract import (
     PLAN_SCHEMA,
     CALCULATION_BINDING_SCHEMA,
 )
-from general_manager.chat.planned.events import PLANNED_PUBLIC_MESSAGES
 from general_manager.chat.planned.validation import MAX_CHILDREN_PER_ROOT
 
+
+# Runtime failures are owned by the scheduler, provider or synthesizer.
+EXECUTOR_BLOCK_REASONS = ("invalid_plan", "manager_unresolved", "dependency_blocked")
 
 EXECUTOR_ACTION_FIELDS = {
     "complete": ("action", "evidence_ids"),
@@ -38,7 +40,7 @@ CALCULATION_EVIDENCE_RULE = (
     "group. Use calculate_batch for related calculations: all are validated before "
     "any evidence is committed. For already bound ordinary direct query sum requirements, "
     "use calculate_groups with explicit requests naming requirement_id and query_evidence_id "
-    "to calculate every observed group without enumerating operand paths. Each request "
+    "to calculate each group in the binding scope without enumerating operand paths. Each request "
     "selects one linked query for its declared source; all groups and requests are "
     "validated before any evidence is committed. This action does not select queries, "
     "assign bindings or infer units. Request independent read tools together when possible; "
@@ -96,7 +98,7 @@ def executor_action_examples() -> list[dict[str, object]]:
     ]
 
 
-def executor_action_schema() -> dict[str, Any]:
+def executor_action_schema(*, bind_group_sums: bool = False) -> dict[str, Any]:
     """Publish existing action and child rules without changing their validators."""
     child = deepcopy(cast(dict[str, Any], PLAN_SCHEMA)["properties"]["tasks"]["items"])
     child["properties"]["task_id"]["description"] = (
@@ -148,7 +150,7 @@ def executor_action_schema() -> dict[str, Any]:
                 ),
             }
         },
-        "block": {"reason": {"enum": list(PLANNED_PUBLIC_MESSAGES)}},
+        "block": {"reason": {"enum": list(EXECUTOR_BLOCK_REASONS)}},
         "spawn_children": {
             "children": {
                 "type": "array",
@@ -226,7 +228,8 @@ def executor_action_schema() -> dict[str, Any]:
             "description": (
                 "Distinct already bound ordinary direct query sum requirements. "
                 "Explicitly select task-owned query evidence linked to each sole earlier "
-                "query source. Every observed group uses all its rows exactly once. "
+                "query source. Every bound group uses all its rows exactly once. "
+                "Without an explicit binding selection, use every observed group. "
                 "All requests commit atomically. Empty, partial, deferred, derived, "
                 "conversion and cross-query reductions are unsupported."
             ),
@@ -241,6 +244,16 @@ def executor_action_schema() -> dict[str, Any]:
             },
         }
     }
+    if bind_group_sums:
+        requests = properties["calculate_groups"]["requests"]
+        requests["description"] = (
+            "For a deferred ordinary direct sum, include binding with the exact source "
+            "paths and an explicit linked complete query_evidence_id. The runtime binds "
+            "and computes the group sums atomically. Omit binding for already bound sums."
+        )
+        requests["items"]["properties"]["binding"] = deepcopy(
+            CALCULATION_BINDING_SCHEMA
+        )
     return {
         "oneOf": [
             {

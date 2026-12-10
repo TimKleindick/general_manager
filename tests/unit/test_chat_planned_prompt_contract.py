@@ -59,14 +59,14 @@ def role_messages(role):
 @pytest.mark.parametrize(
     "role,expected_digest",
     [
-        ("planner", "57e9a5da5d3ef011c281a05974a277ca4ebc102ea5b57ab38be0807872999205"),
+        ("planner", "fad6ef5e3553472f5aa1117cd1cb47610503e275dd0f8a86a91acc98c6e2b4fe"),
         (
             "executor",
-            "82a2fed659f22a4af9ffde9465f095e400a0d26fedd090c989d6d7d5450b53e8",
+            "fdea114765270dcc204246159437b201dbf17571b059543e48edd6399c9597ac",
         ),
         (
             "synthesis",
-            "fca48c9cd131ef61afd554ced30875fb1a62e73ff52d5d44cef468ca94b3877e",
+            "18adc2d8f1246671cfd45a6c1cff635070e88b256ab6c58251aa2d4753cceda3",
         ),
     ],
 )
@@ -88,3 +88,81 @@ def test_executor_mentions_local_filter_descriptions():
         if message.role == "system"
     )
     assert "follow any filter_descriptions for their argument values" in instructions
+
+
+def test_synthesis_keeps_source_scope_and_cutoff_in_the_user_facing_answer():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("synthesis")
+        if message.role == "system"
+    )
+    assert "lead with the requested result" in instructions
+    assert "the covered date range when it matters" in instructions
+    assert "Ask before substituting a narrower interval" in instructions
+    assert "do not invent links or expose internal evidence IDs" in instructions
+
+
+def test_synthesis_withholds_alternate_period_numbers_until_consented():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("synthesis")
+        if message.role == "system"
+    )
+    assert "Until the user agrees, withhold all metric values" in instructions
+    assert "even as an alternative or inside the question" in instructions
+    assert "name the verified interval or cutoff rather than the value" in instructions
+
+
+def test_unidentified_source_edition_has_a_question_without_metric_claims():
+    from general_manager.chat.planned.clarification import render_clarification
+    from general_manager.chat.planned.choice_context import clarification_metadata
+
+    question = render_clarification(
+        {"language": "de", "requirements": ["source_edition"]}
+    )
+    assert (
+        question
+        == "Welche Ausgabe soll ich verwenden? Bitte nenne den Monat oder das Veröffentlichungsdatum."
+    )
+    metadata = clarification_metadata(question, "Bitte nutze eine ältere Ausgabe.")
+    assert metadata is not None
+    assert metadata["gm_clarification"]["topics"] == ["source_edition"]
+    instructions = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    assert "Do not plan metric reads across candidate editions" in instructions
+
+
+def test_unproved_comparison_preserves_independent_source_answers():
+    planner = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    synthesis = " ".join(
+        message.content
+        for message in role_messages("synthesis")
+        if message.role == "system"
+    )
+    assert "give each independently useful operand its own root task" in planner
+    assert "report the grounded source measures separately" in synthesis
+    assert (
+        "Never subtract, divide, convert or calculate a comparison in prose"
+        in synthesis
+    )
+
+
+def test_explicit_native_unit_conflict_does_not_require_speculative_conversion_work():
+    planner = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    assert "do not add a generic conversion-discovery root" in planner
+    assert "unless you can name a documented, applicable conversion route" in planner
+    assert (
+        "different units do not prove that a suitable conversion is impossible"
+        in planner
+    )

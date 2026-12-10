@@ -10,6 +10,7 @@ import re
 from types import TracebackType
 from typing import Any, Protocol
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import connection, transaction
 
 from general_manager.api.graphql import GraphQL
@@ -200,6 +201,61 @@ class UnknownChatToolError(ValueError):
         super().__init__(f"Unknown chat tool '{name}'.")
 
 
+class ChatQueryFieldUnavailableError(ValueError):
+    """Selected fields could not resolve; their results are not evidence."""
+
+    def __init__(self, field_paths: Sequence[tuple[str, ...]]) -> None:
+        super().__init__("Selected GraphQL fields could not be resolved.")
+        self.field_paths = field_paths
+
+    def tool_result(self) -> dict[str, object]:
+        return {
+            "status": "error",
+            "code": "query_field_unavailable",
+            "field_paths": [list(path) for path in self.field_paths],
+            "guidance": (
+                "No query data was retained. If the unavailable fields are optional, "
+                "retry only the independently sufficient selection. If they are "
+                "required, report the limitation; do not infer missing values or "
+                "repeat the unchanged request."
+            ),
+        }
+
+
+def _unavailable_field_paths(
+    errors: Sequence[Any], root: str, items: str
+) -> tuple[tuple[str, ...], ...]:
+    """Describe only bounded schema paths from row-field dependency failures."""
+    unique: dict[tuple[str, ...], None] = {}
+    for error in errors:
+        if not isinstance(getattr(error, "original_error", None), ObjectDoesNotExist):
+            return ()
+        path = getattr(error, "path", None)
+        if (
+            not isinstance(path, (list, tuple))
+            or not 4 <= len(path) <= 16
+            or tuple(path[:2]) != (root, items)
+            or type(path[2]) is not int
+            or not isinstance(path[3], str)
+        ):
+            return ()
+        selection: list[str] = []
+        for step in path[3:]:
+            if type(step) is int and step >= 0:
+                continue
+            if (
+                not isinstance(step, str)
+                or len(step) > 96
+                or _GRAPHQL_IDENTIFIER_RE.fullmatch(step) is None
+            ):
+                return ()
+            selection.append(step)
+        unique[tuple(selection)] = None
+        if len(unique) > 8:
+            return ()
+    return tuple(unique)
+
+
 def get_tool_definitions() -> list[dict[str, Any]]:
     """Return chat tools with independent schemas for caller-local use."""
     if get_chat_settings().get("tool_strategy") == "direct":
@@ -232,7 +288,7 @@ def execute_chat_tool(
                 offset=offset,
                 context=context,
             )
-        except ChatQueryParameterError as error:
+        except (ChatQueryParameterError, ChatQueryFieldUnavailableError) as error:
             return error.tool_result()
     if name == "search_managers":
         return search_managers(str(args.get("query", "")))
@@ -735,6 +791,9 @@ def query(
             original = original_errors[0]
             assert isinstance(original, UnsupportedExcludeNoneRelationFilterError)
             raise original
+        unavailable = _unavailable_field_paths(errors, list_field_name, item_name)
+        if unavailable:
+            raise ChatQueryFieldUnavailableError(unavailable)
         raise ValueError("; ".join(_extract_error_message(error) for error in errors))
 
     payload = getattr(result, "data", {}).get(list_field_name, {})

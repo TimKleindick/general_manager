@@ -13,7 +13,7 @@ from tests.unit.test_chat_planned_tool_feedback import _record_rounds, _runner
 
 
 @pytest.mark.parametrize(
-    "reason", ["provider_failed", "synthesis_failed", "deadline_exceeded"]
+    "reason", ["invalid_plan", "manager_unresolved", "dependency_blocked"]
 )
 def test_explicit_block_origin_is_owned_by_scheduler(monkeypatch, reason):
     _record_rounds(monkeypatch, [{"action": "block", "reason": reason}])
@@ -97,7 +97,7 @@ def test_terminal_origin_matches_actual_execution_stage(monkeypatch, failure):
     from general_manager.chat.providers.base import ToolCallEvent
 
     if failure == "model":
-        responses = [{"action": "block", "reason": "synthesis_failed"}]
+        responses = [{"action": "block", "reason": "manager_unresolved"}]
     elif failure == "provider":
         responses = [_ProviderFailure("private detail")]
     else:
@@ -142,7 +142,11 @@ def test_terminal_origin_matches_actual_execution_stage(monkeypatch, failure):
             )
         )
     )
-    expected_code = "provider_failed" if failure == "provider" else "synthesis_failed"
+    expected_code = {
+        "model": "manager_unresolved",
+        "provider": "provider_failed",
+        "synthesizer": "synthesis_failed",
+    }[failure]
     expected_origin = {
         "model": "model_declared_block",
         "provider": "provider_exception",
@@ -153,3 +157,17 @@ def test_terminal_origin_matches_actual_execution_stage(monkeypatch, failure):
     assert terminal["terminal_reason"] == expected_code
     assert terminal["reason_origin"] == expected_origin
     assert "reason_origin" not in events[-1]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "provider_failed",
+        "rate_limited",
+        "deadline_exceeded",
+        "budget_exhausted",
+        "synthesis_failed",
+    ],
+)
+def test_executor_cannot_claim_runtime_failure(reason):
+    assert _parse_action(json.dumps({"action": "block", "reason": reason})) is None

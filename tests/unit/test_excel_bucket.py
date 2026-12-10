@@ -115,6 +115,39 @@ class ExcelBucketTests(TempPathMixin, SimpleTestCase):
             dependencies,
         )
 
+    def test_case_insensitive_text_filter_and_exclude_track_native_operator(self):
+        path = self.temp_path("products.xlsx")
+        save_workbook(path)
+
+        class Product(GeneralManager):
+            class Interface(ExcelInterface):
+                sku = ExcelCharField(unique=True)
+                name = ExcelCharField()
+
+                class Meta:
+                    workbook = str(path)
+                    sheet = "Products"
+                    header_row = 1
+                    key = "sku"
+
+        with DependencyTracker() as dependencies:
+            self.assertEqual(
+                [item.sku for item in Product.filter(name__icontains="LPH")], ["SKU-1"]
+            )
+            self.assertEqual(
+                [item.sku for item in Product.exclude(name__icontains="lPH")], ["SKU-2"]
+            )
+            self.assertFalse(list(Product.filter(name__contains="LPH")))
+
+        self.assertIn(
+            (
+                "Product",
+                "filter",
+                serialize_dependency_identifier({"name__icontains": "LPH"}),
+            ),
+            dependencies,
+        )
+
     def test_exact_lookup_tracks_same_dependency_as_bare_field(self) -> None:
         path = self.temp_path("products.xlsx")
         save_workbook(path)

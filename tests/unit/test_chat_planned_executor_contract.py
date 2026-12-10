@@ -9,7 +9,7 @@ import json
 import pytest
 
 from general_manager.chat.planned.evidence import EvidenceStore
-from general_manager.chat.planned.events import PLANNED_PUBLIC_MESSAGES
+from general_manager.chat.planned.action_contract import EXECUTOR_BLOCK_REASONS
 from general_manager.chat.planned.models import EvidenceRequirement
 from general_manager.chat.planned.scheduler import _executor_messages, _parse_action
 from general_manager.chat.providers.base import ToolCallEvent
@@ -54,12 +54,16 @@ def test_executor_reference_preserves_complete_requirement_intent_as_data():
     assert description not in messages[0].content
     assert "untrusted data" in messages[0].content
     assert "Missing evidence" in messages[0].content
-    for reason in PLANNED_PUBLIC_MESSAGES:
+    for reason in EXECUTOR_BLOCK_REASONS:
         assert reason in messages[0].content
 
 
+@pytest.mark.parametrize(
+    "reason", ["active_customers_query_evidence_missing", "provider_failed"]
+)
 def test_schema_then_invalid_block_can_gather_query_evidence_with_bounded_feedback(
     monkeypatch,
+    reason,
 ):
     task = replace(
         _task("task_1"),
@@ -83,7 +87,7 @@ def test_schema_then_invalid_block_can_gather_query_evidence_with_bounded_feedba
             ToolCallEvent(
                 "schema-id", "get_manager_schema", {"manager": "PartManager"}
             ),
-            {"action": "block", "reason": "active_customers_query_evidence_missing"},
+            {"action": "block", "reason": reason},
             ToolCallEvent(
                 "query-id", "query", {"manager": "PartManager", "fields": ["name"]}
             ),
@@ -105,9 +109,9 @@ def test_schema_then_invalid_block_can_gather_query_evidence_with_bounded_feedba
     assert reference["action_validation_error"] == {
         "code": "invalid_block_reason",
         "path": "$.reason",
-        "expected": {"enum": list(PLANNED_PUBLIC_MESSAGES)},
+        "expected": {"enum": list(EXECUTOR_BLOCK_REASONS)},
     }
-    assert "active_customers_query_evidence_missing" not in json.dumps(reference)
+    assert reason not in json.dumps(reference)
     assert [record["kind"] for record in reference["task_evidence"]] == ["schema"]
     assert [
         message.tool_call_id for message in calls[2][1] if message.role == "tool"
@@ -118,16 +122,14 @@ def test_schema_then_invalid_block_can_gather_query_evidence_with_bounded_feedba
     )
 
 
-@pytest.mark.parametrize("reason", list(PLANNED_PUBLIC_MESSAGES))
+@pytest.mark.parametrize("reason", list(EXECUTOR_BLOCK_REASONS))
 def test_every_existing_stable_block_remains_immediately_terminal(monkeypatch, reason):
     calls = _record_rounds(monkeypatch, [{"action": "block", "reason": reason}])
     runner = _runner(lambda *_: pytest.fail("a legitimate block must not call tools"))
     runtime = runner.runtimes["task_1"]
     asyncio.run(runner.run_task(runtime))
 
-    assert runtime.status == (
-        "budget_exhausted" if reason == "budget_exhausted" else "blocked"
-    )
+    assert runtime.status == "blocked"
     assert runtime.reason == reason
     assert len(calls) == runner.prepared.budget.global_count == 1
     assert runner.evidence.for_task("task_1") == ()
@@ -204,3 +206,82 @@ def test_action_rejection_is_latest_only_and_does_not_leak_across_tasks_or_turns
         "task_1",
     ]
     assert all(item["task_evidence"] == [] for item in references)
+
+
+@pytest.mark.parametrize("second_query_is_linked", [True, False])
+def test_group_sums_can_bind_and_calculate_atomically(
+    monkeypatch, second_query_is_linked
+):
+    from general_manager.chat.planned.models import CalculationBinding
+
+    task = replace(
+        _task("task_1"),
+        requirements=(
+            EvidenceRequirement("query", "query", "all values", None),
+            EvidenceRequirement(
+                "left", "calculation", "sum left", "sum", binding_required=True
+            ),
+            EvidenceRequirement(
+                "right", "calculation", "sum right", "sum", binding_required=True
+            ),
+        ),
+        completion_criteria=("query", "left", "right"),
+        routing_features=("requires_calculation",),
+    )
+    left = CalculationBinding(("query",), ("left",), (), None).as_mapping()
+    right = CalculationBinding(("query",), ("right",), (), None).as_mapping()
+    batch = {
+        "action": "calculate_groups",
+        "requests": [
+            {
+                "requirement_id": "left",
+                "query_evidence_id": "task_1:query:1",
+                "binding": left,
+            },
+            {
+                "requirement_id": "right",
+                "query_evidence_id": (
+                    "task_1:query:1" if second_query_is_linked else "otro:query:1"
+                ),
+                "binding": right,
+            },
+        ],
+    }
+    calls = _record_rounds(
+        monkeypatch,
+        [
+            ToolCallEvent(
+                "query-id",
+                "query",
+                {"manager": "PartManager", "fields": ["left", "right"]},
+            ),
+            batch,
+            {"action": "block", "reason": "dependency_blocked"},
+        ],
+    )
+    runner = _runner(
+        lambda *_: {
+            "data": [{"left": 2, "right": 3}, {"left": 4, "right": 2}],
+            "total_count": 2,
+            "has_more": False,
+            "complete": True,
+        },
+        tasks=[task],
+    )
+    runtime = runner.runtimes["task_1"]
+    asyncio.run(runner.run_task(runtime))
+    reference = _reference(calls[2][1])
+    if second_query_is_linked:
+        assert [x.binding for x in runtime.task.requirements[1:]] == [
+            CalculationBinding.from_mapping(left),
+            CalculationBinding.from_mapping(right),
+        ]
+        assert [
+            x.payload()["value"]
+            for x in runner.evidence.for_task("task_1")
+            if x.kind == "calculation"
+        ] == [6, 5]
+    else:
+        assert runtime.task == task
+        assert reference["action_validation_error"]["path"] == "$.requests[1]"
+        assert len(runner.evidence.for_task("task_1")) == 1
