@@ -1,6 +1,6 @@
 """Publish common predicates only while their executable bindings are unchanged."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum
@@ -366,8 +366,20 @@ def _input_container_valid(native: Any) -> bool:
     )
 
 
-def _input_valid(native: Any, seen: set[int] | None = None) -> bool:
+def _input_valid(
+    native: Any,
+    seen: set[int] | None = None,
+    *,
+    validated: set[int] | None = None,
+) -> bool:
     from general_manager.api import graphql_search
+
+    identity = id(native)
+    seen = set() if seen is None else seen
+    if identity in seen:
+        return False
+    if validated is not None and identity in validated:
+        return True
 
     generated: Any = getattr(native, "graphene_type", None)
     binding = _GENERATED.get(generated) if isinstance(generated, type) else None
@@ -402,10 +414,7 @@ def _input_valid(native: Any, seen: set[int] | None = None) -> bool:
         or set(generated._meta.fields) != set(binding.fields)
     ):
         return False
-    seen = set() if seen is None else seen
-    if id(native) in seen:
-        return False
-    seen = {*seen, id(native)}
+    seen = {*seen, identity}
     for key, (original, expected, default, name) in binding.fields.items():
         current = native.fields.get(name)
         pin = fields.get(name)
@@ -422,8 +431,12 @@ def _input_valid(native: Any, seen: set[int] | None = None) -> bool:
         ):
             return False
         named = get_named_type(current.type)
-        if isinstance(named, GraphQLInputObjectType) and not _input_valid(named, seen):
+        if isinstance(named, GraphQLInputObjectType) and not _input_valid(
+            named, seen, validated=validated
+        ):
             return False
+    if validated is not None:
+        validated.add(identity)
     return True
 
 
@@ -431,7 +444,24 @@ def public_filter_contracts(
     native: GraphQLInputObjectType,
 ) -> dict[int, dict[str, str]]:
     """Revalidate the whole generated input codec before publishing any predicate."""
-    if not _input_valid(native):
+    return _public_filter_contracts(native)
+
+
+def _capture_filter_contract_batch(
+    natives: Iterable[GraphQLInputObjectType],
+) -> Iterator[tuple[GraphQLInputObjectType, dict[int, dict[str, str]]]]:
+    """Capture one schema generation before running any serialization hooks."""
+    # A validated input includes all reachable children and cannot contain a
+    # cycle. Never cache failure or share this set across separate captures.
+    validated: set[int] = set()
+    for native in natives:
+        yield native, _public_filter_contracts(native, validated=validated)
+
+
+def _public_filter_contracts(
+    native: GraphQLInputObjectType, *, validated: set[int] | None = None
+) -> dict[int, dict[str, str]]:
+    if not _input_valid(native, validated=validated):
         return {}
     from general_manager.api import graphql_search
     from general_manager.api.graphql_value_contract import public_value_contracts

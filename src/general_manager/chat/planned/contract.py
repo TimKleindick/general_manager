@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable
 from typing import Literal, TypeAlias, get_args
 
+from general_manager.chat.planned.clarification import PLANNER_CLARIFICATION_LANGUAGES
+
 
 RequirementKind: TypeAlias = Literal["schema", "path", "query", "calculation"]
 RoutingFeature: TypeAlias = Literal[
     "has_dependency", "requires_calculation", "multiple_queries"
 ]
-PlanIntent: TypeAlias = Literal["read", "mutation"]
+PlanIntent: TypeAlias = Literal["read", "mutation", "clarification"]
 
 REQUIREMENT_KINDS: frozenset[RequirementKind] = frozenset(get_args(RequirementKind))
 ROUTING_FEATURE_VALUES: tuple[RoutingFeature, ...] = get_args(RoutingFeature)
@@ -177,6 +179,41 @@ CALCULATION_BINDING_SCHEMA = {
             "type": "array",
             "items": {"type": "array", "minItems": 1, "items": dict(_TEXT)},
         },
+        "rollup_prefix": {
+            "type": "integer",
+            "minimum": 1,
+            "description": (
+                "Retain the first N group dimensions and subtotal the remaining dimensions. "
+                "For group_by=[entity, year, month], selected_groups contains every requested "
+                "entity/year/month key and rollup_prefix=1 yields one subtotal per entity. "
+                "Requires explicit selected_groups; do not combine with combine_groups."
+            ),
+        },
+        "combine_groups": {
+            "type": "boolean",
+            "description": (
+                "When a single subtotal is needed across all explicit selected_groups, "
+                "set true. No omitted or partially covered group is permitted. Omit "
+                "for a separate result per group."
+            ),
+        },
+        "selected_groups": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 48,
+            "uniqueItems": True,
+            "items": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": ["string", "integer"]},
+            },
+            "description": (
+                "Optional exact root or child group keys for a question with explicit scope. "
+                "List every requested group's scalar values in group_by then utc_year_by order. "
+                "Every selected group must exist and include all matching source rows. "
+                "Omit to require every observed group."
+            ),
+        },
         "utc_year_by": {
             "type": "array",
             "items": {"type": "array", "minItems": 1, "items": dict(_TEXT)},
@@ -189,7 +226,7 @@ CALCULATION_BINDING_SCHEMA = {
             ]
         },
     },
-    "description": "Bind to earlier requirements in this task. Query reductions name one query, a row-relative value_path and group_by paths; every row of each group is required from a complete population. unit_path is an explicit unit field, or null for unknown units. count uses value_path=[], group_by=[] and no utc_year_by. Derived operations name earlier calculation requirements with value_path=null, group_by=[], no utc_year_by and unit_path=null. Never use prose scope labels as proof.",
+    "description": "Bind to earlier requirements in this task. Query reductions name one query, a row-relative value_path and group_by paths; every row of each group is required from a complete population. For a complete child list, use exactly one explicit '*' segment in value_path and either supply every concrete numeric leaf index or use one operand at ['data', parent_index] to select the complete parent group for server-side expansion. Group keys may be parent fields or child scalar fields under the same list prefix and same explicit wildcard. For a child group, use an observed child anchor ['data', parent_index, 'listName', child_index] with the complete list path, or supply all observed concrete leaves; use parent anchors only for parent groups. A selected child group must appear for every row of its parent group. A child unit_path must use the same list prefix and '*' segment; otherwise unit_path is a parent scalar field or null for unknown units. count uses value_path=[], group_by=[] and no utc_year_by. Derived operations name earlier calculation requirements with value_path=null, group_by=[], no utc_year_by and unit_path=null. Never use prose scope labels as proof.",
 }
 SCHEMA_BINDING_SCHEMA = {
     "type": "object",
@@ -237,9 +274,18 @@ PLAN_SCHEMA: dict[str, object] = {
     "required": list(PLAN_FIELDS),
     "properties": {
         "intent": {"enum": list(PLAN_INTENTS)},
+        "clarification": {
+            "type": "object",
+            "required": ["language", "requirements"],
+            "additionalProperties": False,
+            "properties": {
+                "language": {"enum": list(PLANNER_CLARIFICATION_LANGUAGES)},
+                "requirements": {"const": ["source_edition"]},
+            },
+        },
         "tasks": {
             "type": "array",
-            "description": f"Read plans have 1..{MAX_ROOT_TASKS} roots; mutation plans have none.",
+            "description": f"Read plans have 1..{MAX_ROOT_TASKS} roots; mutation and clarification plans have none.",
             "items": {
                 "type": "object",
                 "additionalProperties": False,
@@ -324,12 +370,17 @@ PLAN_SCHEMA: dict[str, object] = {
     },
     "allOf": [
         {
+            "if": {"properties": {"intent": {"const": "clarification"}}},
+            "then": {"required": ["clarification"]},
+            "else": {"not": {"required": ["clarification"]}},
+        },
+        {
             "if": {"properties": {"intent": {"const": "read"}}},
             "then": {
                 "properties": {"tasks": {"minItems": 1, "maxItems": MAX_ROOT_TASKS}}
             },
             "else": {"properties": {"tasks": {"maxItems": 0}}},
-        }
+        },
     ],
 }
 
@@ -478,6 +529,21 @@ PLAN_CROSS_QUERY_RULE = (
     "filters, missing unit metadata, changed exposure/snapshots, empty populations, "
     "conversions and chained cross-query calculations are unsupported. This mode "
     "preserves both source populations and does not relax ordinary binding checks. "
+    "When the user permits a limited answer and cross-source comparability is not "
+    "established, give each independently useful operand its own root task. Use "
+    "each source's native metric, edition, population selector and period shape. "
+    "Do not require a live-entity path for a source-local category label, or a "
+    "date filter for a period represented by nested buckets. Keep any separately "
+    "supported comparison dependent on the operands; do not make a speculative "
+    "conversion or difference a completion criterion for those roots. When the "
+    "comparison route cannot bind valid evidence, the source facts may still answer "
+    "the permitted part and explain why no difference is established. "
+    "If the supplied source definitions explicitly use different native units and "
+    "the user accepts separate source values as a fallback, do not add a generic conversion-discovery root "
+    "unless you can name a documented, applicable conversion route. Keep the two "
+    "verified source operands and explain the unverified comparison instead. "
+    "Remember that different units do not prove that a suitable conversion is impossible; "
+    "if a specific documented route exists or the user requests its investigation, verify it. "
 )
 
 PLAN_INSTRUCTION = (
@@ -508,22 +574,38 @@ PLAN_INSTRUCTION = (
     + " "
     + DEPENDENCY_RULE
     + " "
-    "There is no separate clarification intent or requirement kind. If clarification "
+    "Except for a clearly unidentified source edition, use a read plan for clarification. If clarification "
     "is necessary, plan relevant schema, path, or query evidence to establish which "
     "choice remains open. Name the unresolved choice in the task objective. The existing "
     "synthesis phase can render a pure question from closed requirements: criterion, "
     "metric, horizon, population, customer_identity, record_selector, unit, forecast_method, "
-    "future_pricing or reporting_currency. Use the latter three for open forecast methods, "
+    "future_pricing, reporting_currency or source_edition. Use the named topics for open forecast methods, "
     "future price assumptions and reporting currencies rather than a generic criterion or unit. "
     "Ask only for inputs material to the requested metric; price assumptions are not needed "
     "for a quantity-only forecast. User-supplied or applicable defined choices are already resolved. It cannot "
     "include result claims in that structured clarification response. "
+    "When a request asks for one source edition but leaves a material nondefault "
+    "edition unidentified, request source_edition, not the forecast horizon. "
+    'If this need is already clear, return {"intent":"clarification","tasks":[],'
+    '"clarification":{"language":"de","requirements":["source_edition"]}}, using '
+    "the user's language. This renders a question without querying rows. "
+    "Do not plan metric reads across candidate editions unless a comparison was requested. "
+    "Plan only the schema or edition metadata needed to establish the choice. "
+    "Do not ask if the user selected an edition or an applicable application default resolves it. "
     "When several records match, plan to read authorized display labels and the requested facts for the candidates, "
     "together when possible. If the matching records give the same answer, no record choice is needed. "
     "When a choice still matters, the executor can use clarify_selector with readable labels, not database IDs. "
     "A same-scope answered selector is a user choice, not current record evidence; verify it with a current identity query. "
     "A task with no requirements cannot complete the evidence-based execution flow. "
-    "Resolve each named selection target using an eligible identity query, even when the requested result is empty. "
+    "Resolve each named selection target that refers to a live entity using an eligible identity query, "
+    "even when the requested result is empty. "
+    "A source-local label or category is a literal filter when the source schema exposes it as such; "
+    "do not require a separate master-record lookup for a literal filter. "
+    "When the schema is not yet known, inspect the source before deciding that a live identity is required. "
+    "Do not make optional display metadata a completion prerequisite. When a single source field "
+    "contains comparable numeric values, missing display currency, scale, or unit metadata need not block "
+    "reporting the value in source units with a clear qualification. Never assume a currency, "
+    "conversion, or comparability across sources or fields with unresolved units. "
     "A query of other relation members or an empty filtered result cannot resolve an absent target's identity. "
     "Use observed schema and query fields to bind the named target; do not guess its ID or replace it with an explanatory entity. "
     + RANKING_POPULATION_RULE

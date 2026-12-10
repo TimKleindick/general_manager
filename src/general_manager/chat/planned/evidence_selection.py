@@ -1,6 +1,7 @@
 """Explicit task completion selections and their verified arithmetic ancestry."""
 
 from collections.abc import Sequence
+import json
 from general_manager.chat.planned.calculations import (
     CalculationError,
     CalculationOperand,
@@ -55,9 +56,12 @@ def requirement_coverage(
     selected: Sequence[EvidenceRecord],
 ) -> tuple[bool, dict[str, object]]:
     """Describe the same exact coverage check using verified selected ancestry."""
-    import json
     from collections import Counter
-    from general_manager.chat.planned.calculation_scope import group_key
+    from general_manager.chat.planned.calculation_scope import (
+        has_child_group,
+        selected_child_groups,
+        selected_root_groups,
+    )
 
     diagnostic: dict[str, object] = {
         "requirement_id": requirement.requirement_id,
@@ -96,7 +100,11 @@ def requirement_coverage(
         diagnostic["code"] = "missing_query_population"
         return False, diagnostic
     rows = source.payload()["data"]
-    expected = {json.dumps(group_key(row, binding), sort_keys=True) for row in rows}
+    expected = (
+        set(selected_child_groups(rows, binding))
+        if has_child_group(binding)
+        else set(selected_root_groups(rows, binding))
+    )
     if not rows and requirement.operation == "count":
         expected = {"[]"}
     observed = [
@@ -125,6 +133,105 @@ def covers_requirement(
     return requirement_coverage(store, task_id, requirement, selected)[0]
 
 
+def empty_source_aggregate(
+    store: EvidenceStore,
+    task_id: str,
+    requirements: Sequence[EvidenceRequirement],
+    selected: Sequence[EvidenceRecord],
+) -> str | None:
+    """Identify a scalar reduction that has no operands in a proven empty read."""
+    query = [req for req in requirements if req.kind == "query"]
+    calculations = [req for req in requirements if req.kind == "calculation"]
+    if (
+        len(query) != 1
+        or len(calculations) != 1
+        or any(
+            req.kind not in {"schema", "query", "calculation"} for req in requirements
+        )
+    ):
+        return None
+    aggregate = calculations[0]
+    if aggregate.operation not in {"sum", "average", "minimum", "maximum"}:
+        return None
+    binding = aggregate.binding
+    if binding is not None and (
+        binding.value_path is None
+        or binding.source_requirement_ids != (query[0].requirement_id,)
+        or binding.cross_query is not None
+        or binding.conversion is not None
+        or binding.selected_groups
+    ):
+        return None
+    records = store.for_requirement(task_id, query[0])
+    if len(records) != 1 or records[0] not in selected:
+        return None
+    record = records[0]
+    payload = record.payload()
+    if (
+        not isinstance(payload, dict)
+        or payload.get("data") != []
+        or payload.get("complete") is not True
+        or payload.get("has_more") is not False
+        or type(payload.get("total_count")) is not int
+        or payload["total_count"] != 0
+    ):
+        return None
+
+    call = json.loads(record.call_identity)
+    if (
+        not isinstance(call.get("args", {}).get("filters"), dict)
+        or not call["args"]["filters"]
+    ):
+        return None
+    return aggregate.requirement_id
+
+
+def _available_group_receipts(
+    store: EvidenceStore,
+    task_id: str,
+    requirement: EvidenceRequirement,
+    selected: Sequence[EvidenceRecord],
+    detail: dict[str, object],
+) -> list[str]:
+    """Suggest existing receipts only when they prove the exact missing coverage."""
+    groups = detail.get("missing_groups")
+    if (
+        detail.get("code") != "incomplete_group_coverage"
+        or detail.get("duplicate_groups")
+        or detail.get("unexpected_groups")
+        or not isinstance(groups, list)
+        or not 1 <= len(groups) <= 8
+    ):
+        return []
+    missing = {json.dumps(group, sort_keys=True) for group in groups}
+    chosen = {record.evidence_id for record in selected}
+    by_group: dict[str, list[str]] = {}
+    for record in store.for_requirement(task_id, requirement):
+        if record.evidence_id in chosen or record.kind != "calculation":
+            continue
+        scope = record.payload().get("scope")
+        if (
+            not isinstance(scope, dict)
+            or scope.get("query_evidence_id") != detail.get("query_evidence_id")
+            or not isinstance(scope.get("groups"), list)
+            or len(scope["groups"]) != 1
+        ):
+            continue
+        key = json.dumps(scope["groups"][0], sort_keys=True)
+        if key in missing:
+            by_group.setdefault(key, []).append(record.evidence_id)
+    if set(by_group) != missing or any(len(ids) != 1 for ids in by_group.values()):
+        return []
+    identifiers = [by_group[key][0] for key in sorted(missing)]
+    try:
+        combined = selected_evidence(store, task_id, [*chosen, *identifiers])
+        if covers_requirement(store, task_id, requirement, combined):
+            return identifiers
+    except CalculationError:
+        pass
+    return []
+
+
 def completion_requirement_diagnostics(
     store: EvidenceStore,
     task_id: str,
@@ -132,11 +239,15 @@ def completion_requirement_diagnostics(
     selected: Sequence[EvidenceRecord],
 ) -> str:
     """Name unmet requirements without interpreting business text or relations."""
-    import json
-
-    results = [
-        requirement_coverage(store, task_id, req, selected) for req in requirements
-    ]
-    return json.dumps(
-        {"requirements": [detail for covered, detail in results if not covered]}
-    )
+    results = []
+    for requirement in requirements:
+        covered, detail = requirement_coverage(store, task_id, requirement, selected)
+        if covered:
+            continue
+        receipts = _available_group_receipts(
+            store, task_id, requirement, selected, detail
+        )
+        if receipts:
+            detail["available_evidence_ids"] = receipts
+        results.append(detail)
+    return json.dumps({"requirements": results})
