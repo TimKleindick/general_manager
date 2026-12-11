@@ -3,8 +3,18 @@ import json
 import logging
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
+from inspect import getattr_static
 from json.encoder import encode_basestring_ascii
-from typing import TYPE_CHECKING, ClassVar, Iterator, Protocol, Self, Type, cast
+from typing import (
+    TYPE_CHECKING,
+    ClassVar,
+    Iterator,
+    Literal,
+    Protocol,
+    Self,
+    Type,
+    cast,
+)
 
 from general_manager.api.property import GraphQLProperty
 from general_manager.as_of import (
@@ -26,6 +36,10 @@ from general_manager.manager.meta import (
     _validate_rule_templates_before_public_use,
 )
 from general_manager.manager.bulk_create import CreateManyBatchResult
+from general_manager.manager.write_context import (
+    ManagerWriteContext,
+    _bind_manager_write,
+)
 from general_manager.utils.executable_contract import executable_signature
 
 
@@ -584,6 +598,69 @@ class GeneralManager(metaclass=GeneralManagerMeta):
                 yield name, getattr(self, name)
 
     @classmethod
+    def prepare_write(
+        cls, context: ManagerWriteContext, values: dict[str, object]
+    ) -> None:
+        """Optionally validate or derive values before ORM create/update authorization.
+
+        The values are local to this write and still go through normal
+        permissions and validation. Overriding this hook requires an ORM
+        interface without database routers.
+        """
+
+    @classmethod
+    def _write_context(
+        cls,
+        action: Literal["create", "update", "delete"],
+        creator_id: int | None,
+        ignore_permission: bool,
+        instance: GeneralManager | None = None,
+    ) -> ManagerWriteContext:
+        from django.db import DEFAULT_DB_ALIAS
+        from general_manager.interface.orm_interface import OrmInterfaceBase
+
+        interface = cls.Interface
+        alias = (
+            getattr(interface, "database", None) or DEFAULT_DB_ALIAS
+            if isinstance(interface, type) and issubclass(interface, OrmInterfaceBase)
+            else None
+        )
+        return ManagerWriteContext(
+            action, cls, instance, creator_id, ignore_permission, alias
+        )
+
+    @classmethod
+    def _has_custom_write_preparation(cls) -> bool:
+        return getattr_static(cls, "prepare_write") is not getattr_static(
+            GeneralManager, "prepare_write"
+        )
+
+    @classmethod
+    def _apply_write_preparation(
+        cls, context: ManagerWriteContext, values: dict[str, object]
+    ) -> None:
+        if not cls._has_custom_write_preparation():
+            return
+
+        from django.db import router
+        from general_manager.cache.data_change_context import (
+            current_data_change_transaction,
+        )
+
+        alias = context.database_alias
+        if (
+            alias is None
+            or router.routers
+            or current_data_change_transaction(alias) is None
+        ):
+            message = (
+                "Manager write preparation requires a GeneralManager-managed ORM "
+                "transaction without database routers."
+            )
+            raise NotImplementedError(message)
+        cls.prepare_write(context, values)
+
+    @classmethod
     @_validate_rule_templates_before_public_use
     @data_change
     def create(
@@ -611,25 +688,29 @@ class GeneralManager(metaclass=GeneralManagerMeta):
         reject_historical_mutation()
         from general_manager.interface.orm_interface import OrmInterfaceBase
 
-        interface = cls.Interface
-        if (
-            not ignore_permission
-            and isinstance(interface, type)
-            and issubclass(interface, OrmInterfaceBase)
-        ):
-            from general_manager.interface.capabilities.orm.mutations import (
-                _create_for_manager,
-            )
+        with _bind_manager_write(
+            cls._write_context("create", creator_id, ignore_permission)
+        ) as context:
+            cls._apply_write_preparation(context, kwargs)
+            interface = cls.Interface
+            if (
+                not ignore_permission
+                and isinstance(interface, type)
+                and issubclass(interface, OrmInterfaceBase)
+            ):
+                from general_manager.interface.capabilities.orm.mutations import (
+                    _create_for_manager,
+                )
 
-            identification = _create_for_manager(
-                interface, cls, kwargs, creator_id, history_comment
-            )
-        else:
-            if not ignore_permission:
-                cls.Permission.check_create_permission(kwargs, cls, creator_id)
-            identification = interface.create(
-                creator_id=creator_id, history_comment=history_comment, **kwargs
-            )
+                identification = _create_for_manager(
+                    interface, cls, kwargs, creator_id, history_comment
+                )
+            else:
+                if not ignore_permission:
+                    cls.Permission.check_create_permission(kwargs, cls, creator_id)
+                identification = interface.create(
+                    creator_id=creator_id, history_comment=history_comment, **kwargs
+                )
         logger.info(
             "manager created",
             context={
@@ -692,13 +773,17 @@ class GeneralManager(metaclass=GeneralManagerMeta):
         """
         reject_historical_mutation(self)
         self._ensure_manager_not_invalidated()
-        if not ignore_permission:
-            self.Permission.check_update_permission(kwargs, self, creator_id)
-        self._interface.update(
-            creator_id=creator_id,
-            history_comment=history_comment,
-            **kwargs,
-        )
+        with _bind_manager_write(
+            type(self)._write_context("update", creator_id, ignore_permission, self)
+        ) as context:
+            type(self)._apply_write_preparation(context, kwargs)
+            if not ignore_permission:
+                self.Permission.check_update_permission(kwargs, self, creator_id)
+            self._interface.update(
+                creator_id=creator_id,
+                history_comment=history_comment,
+                **kwargs,
+            )
         payload_cache = getattr(self._interface, "_request_payload_cache", None)
         self._reload_interface_state()
         if isinstance(payload_cache, Mapping) and hasattr(
@@ -738,9 +823,14 @@ class GeneralManager(metaclass=GeneralManagerMeta):
         """
         reject_historical_mutation(self)
         self._ensure_manager_not_invalidated()
-        if not ignore_permission:
-            self.Permission.check_delete_permission(self, creator_id)
-        self._interface.delete(creator_id=creator_id, history_comment=history_comment)
+        with _bind_manager_write(
+            type(self)._write_context("delete", creator_id, ignore_permission, self)
+        ):
+            if not ignore_permission:
+                self.Permission.check_delete_permission(self, creator_id)
+            self._interface.delete(
+                creator_id=creator_id, history_comment=history_comment
+            )
         self._invalidate_manager_state("manager was deleted")
         logger.info(
             "manager deleted",
