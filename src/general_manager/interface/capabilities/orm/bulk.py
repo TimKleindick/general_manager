@@ -263,6 +263,8 @@ def bulk_create_eligibility(manager: type["GeneralManager"]) -> BulkCreateEligib
         reasons.append("custom Interface constructor")
     from general_manager.manager.general_manager import GeneralManager
 
+    if manager._has_custom_write_preparation():
+        reasons.append("custom manager write preparation")
     if manager.__init__ is not GeneralManager.__init__:
         reasons.append("custom manager constructor")
     expected_handlers = {

@@ -1,0 +1,136 @@
+"""Transactional contracts for manager write preparation and actor attribution."""
+
+from __future__ import annotations
+
+from contextvars import copy_context
+from typing import ClassVar
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.db import connection, models
+from django.db.models.signals import m2m_changed
+from django.test import override_settings
+
+from general_manager.interface import DatabaseInterface
+from general_manager.interface.capabilities.orm.bulk import bulk_create_eligibility
+from general_manager.manager.general_manager import GeneralManager
+from general_manager.permission.manager_based_permission import ManagerBasedPermission
+from general_manager.utils.testing import GeneralManagerTransactionTestCase
+
+
+class ManagerWritePreparationTests(GeneralManagerTransactionTestCase):
+    Item: ClassVar[type[GeneralManager]]
+    Audit: ClassVar[type[GeneralManager]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        class Audit(GeneralManager):
+            class Interface(DatabaseInterface):
+                name = models.CharField(max_length=100)
+
+        class Item(GeneralManager):
+            class Interface(DatabaseInterface):
+                label = models.CharField(max_length=100)
+                actor = models.IntegerField(default=-1)
+                members = models.ManyToManyField("auth.User", blank=True)
+
+            class Permission(ManagerBasedPermission):
+                __read__: ClassVar[list[str]] = ["public"]
+                __create__: ClassVar[list[str]] = ["public"]
+                __update__: ClassVar[list[str]] = ["public"]
+                __delete__: ClassVar[list[str]] = ["public"]
+                actor: ClassVar[dict[str, list[str]]] = {"update": ["denyAll"]}
+
+            class BulkCreate:
+                enabled = True
+                local_permissions = True
+                local_search = True
+
+            @classmethod
+            def prepare_write(cls, context, values):
+                assert connection.in_atomic_block
+                if context.action == "create":
+                    values["actor"] = context.actor_id or 0
+                if values.get("label") == "failure":
+                    Audit.create(ignore_permission=True, name="dependent row")
+                    raise ValidationError("failure")
+                if values.get("label") == "forbidden":
+                    values["actor"] = 999
+
+        cls.Item = Item
+        cls.Audit = Audit
+        cls.general_manager_classes = [Audit, Item]
+        super().setUpClass()
+
+    def test_derives_server_values_and_prepared_fields_still_require_permission(self):
+        actor = get_user_model().objects.create(username="manager-preparation")
+        item = self.Item.create(creator_id=actor.pk, label="normal")
+        self.assertEqual(item.actor, actor.pk)
+        with self.assertRaises(PermissionError):
+            item.update(creator_id=actor.pk, label="forbidden")
+        self.assertEqual(self.Item(id=item.id).label, "normal")
+        item.update(creator_id=actor.pk, ignore_permission=True, label="forbidden")
+        self.assertEqual(item.actor, 999)
+
+    def test_failure_rolls_back_dependencies_and_resets_the_actor(self):
+        with self.assertRaises(ValidationError):
+            self.Item.create(ignore_permission=True, label="failure")
+        self.assertFalse(self.Item.all())
+        self.assertFalse(self.Audit.all())
+        from general_manager.manager.write_context import current_manager_write
+
+        self.assertIsNone(current_manager_write())
+
+    def test_nested_manager_calls_keep_the_correct_actor_for_many_to_many_receivers(
+        self,
+    ):
+        outer = get_user_model().objects.create(username="outer")
+        inner = get_user_model().objects.create(username="inner")
+        observed = []
+        copied = []
+        from general_manager.manager.write_context import current_manager_write
+
+        def receive(action, **_kwargs):
+            if action != "post_add":
+                return
+            context = current_manager_write()
+            observed.append((context.action, context.actor_id, context.manager_class))
+            copied.append(copy_context())
+            self.Audit.create(
+                creator_id=inner.pk, ignore_permission=True, name="arrival"
+            )
+            self.assertIs(current_manager_write(), context)
+
+        sender = self.Item.Interface._model.members.through
+        m2m_changed.connect(receive, sender=sender, weak=False)
+        self.addCleanup(m2m_changed.disconnect, receive, sender=sender)
+
+        item = self.Item.create(
+            creator_id=outer.pk,
+            label="outer",
+            members_id_list=[inner.pk],
+        )
+        item.update(creator_id=inner.pk, members_id_list=[outer.pk])
+        self.assertEqual(
+            observed, [("create", outer.pk, self.Item), ("update", inner.pk, self.Item)]
+        )
+        self.assertEqual(self.Audit.all().count(), 2)
+        self.assertIsNone(current_manager_write())
+        self.assertTrue(
+            all(context.run(current_manager_write) is None for context in copied)
+        )
+
+    def test_bulk_preparation_is_not_skipped(self):
+        actor = get_user_model().objects.create(username="batch-actor")
+        self.assertIn(
+            "custom manager write preparation",
+            bulk_create_eligibility(self.Item).reasons,
+        )
+        result = list(self.Item.create_many([{"label": "batch"}], creator_id=actor.pk))
+        self.assertEqual(self.Item(id=result[0].ids[0]).actor, actor.pk)
+
+    def test_custom_preparation_rejects_database_routers_before_running(self):
+        with override_settings(DATABASE_ROUTERS=[object()]):
+            with self.assertRaises(NotImplementedError):
+                self.Item.create(ignore_permission=True, label="normal")
+        self.assertFalse(self.Item.all())

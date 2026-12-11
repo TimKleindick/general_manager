@@ -161,3 +161,49 @@ See the [ORM interface model](../concepts/interfaces/db_based_interface.md), the
 [existing-model history model](../concepts/interfaces/existing_model_interface.md),
 the [cookbook recipe](../examples/existing_model_interface.md#route-atomic-writes-and-history-to-another-database),
 and the [Core](../api/core.md) and [Interface](../api/interface.md) references.
+
+## Derive values without overriding create or update
+
+If a writable ORM manager needs to derive values from a transaction-local
+query, override `prepare_write` instead of wrapping CRUD. The optional hook
+runs after GeneralManager opens its write transaction and emits the
+pre-data-change signal, but before CRUD permissions and validation evaluate
+the resulting payload.
+
+```python
+from general_manager.manager.write_context import ManagerWriteContext
+
+
+class Issue(GeneralManager):
+    # Interface and Permission definitions ...
+
+    @classmethod
+    def prepare_write(
+        cls, context: ManagerWriteContext, values: dict[str, object]
+    ) -> None:
+        if context.action == "create":
+            if "created_by_id" in values:
+                raise PermissionError("The creator is assigned by the server.")
+            values["created_by_id"] = context.actor_id
+```
+
+The actor and trusted-write flag come from the manager call, never the field
+payload. A derived field is not exempt from permissions or manager Rules. The
+hook receives the current manager instance for updates; it is not called on
+delete. Keep preparation local to the same database transaction. For example,
+if allocating a project-wide sequence, acquire its transactional lock before
+reading the next value. Do not fetch files, make network calls, or change
+database aliases in preparation. This hook rejects non-ORM interfaces and
+applications using Django database routers until routed preparation is
+supported.
+
+A Django relation receiver triggered by manager persistence can use
+`current_manager_write()` from the same module and check `manager_class` (and,
+for an update, the instance) before using its actor. A nested manager write has
+its own actor, even if it is `None`; actor context is restored on completion or
+error. The operation context is not available in pre/post data-change
+receivers, arbitrary direct ORM writes, or work deferred until commit.
+
+An opted-in `create_many()` manager with custom write preparation uses the
+canonical per-record path so the hook and its permission checks are not
+skipped. SQL bulk creation does not expose a per-operation actor context.
