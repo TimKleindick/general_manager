@@ -153,8 +153,11 @@ The SQL path is deliberately conservative:
 | Database | Default database, no custom routers, and backend support for returning bulk-inserted IDs |
 | Fields | Supported built-in scalar and foreign-key fields, plus the built-in `MeasurementField`; no files or many-to-many fields |
 | Validation | Local rules and permissions; simple field/composite uniqueness; unsupported constraint, collation, or custom-field behavior falls back |
-| History | Default database-aware history configuration without custom attribution, timestamps, persistence, or history receivers |
+| History | An untracked model, or the default database-aware history configuration without custom attribution, timestamps, persistence, or history receivers |
 | Observers | Known framework receivers and public batch refresh registrations; arbitrary row or transaction-lifecycle receivers fall back |
+
+The SQL path inserts only source rows for untracked models. Do not pass a
+`history_comment` for an untracked model; the canonical path still rejects it.
 
 Eligibility is checked again after consuming each batch, so a receiver connected
 between yielded batches cannot silently lose its events. Database constraints
