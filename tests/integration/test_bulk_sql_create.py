@@ -16,7 +16,12 @@ from django.db import connection, transaction
 
 from general_manager.cache.batch_refresh import connect_batch_refresh_receiver
 from general_manager.interface import DatabaseInterface
+from general_manager.interface.capabilities.configuration import (
+    InterfaceCapabilityConfig,
+)
 from general_manager.interface.capabilities.orm.bulk import bulk_create_eligibility
+from general_manager.interface.capabilities.orm.lifecycle import OrmLifecycleCapability
+from general_manager.interface.utils.models import GeneralManagerBasisModel
 from general_manager.manager.bulk_create import (
     CreateManyError,
     CreateManyPostCommitError,
@@ -26,6 +31,124 @@ from general_manager.manager.general_manager import GeneralManager
 from general_manager.measurement import Measurement, MeasurementField
 from general_manager.permission.manager_based_permission import ManagerBasedPermission
 from general_manager.utils.testing import GeneralManagerTransactionTestCase
+
+
+class _UntrackedModel(Model):
+    class Meta:
+        abstract = True
+
+
+class _UntrackedLifecycle(OrmLifecycleCapability):
+    def _determine_model_bases(
+        self,
+        base_model_class: type[GeneralManagerBasisModel],
+        use_soft_delete: bool,
+    ) -> tuple[type[Model], ...]:
+        return (_UntrackedModel,)
+
+
+class _UntrackedDatabaseInterface(DatabaseInterface):
+    configured_capabilities = (
+        *DatabaseInterface.configured_capabilities,
+        InterfaceCapabilityConfig(_UntrackedLifecycle),
+    )
+
+
+class BulkSqlCreateWithoutHistoryTests(GeneralManagerTransactionTestCase):
+    Item: ClassVar[type[GeneralManager]]
+    ItemModel: ClassVar[type[Model]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        class Item(GeneralManager):
+            class Interface(_UntrackedDatabaseInterface):
+                name = CharField(max_length=100, unique=True)
+
+            class Permission(ManagerBasedPermission):
+                __create__: ClassVar[list[str]] = ["public"]
+
+            class BulkCreate:
+                enabled = True
+                local_permissions = True
+                local_search = True
+
+        cls.Item = Item
+        cls.ItemModel = Item.Interface._model
+        cls.general_manager_classes = [Item]
+        super().setUpClass()
+
+    def test_create_many_inserts_untracked_rows_with_one_sql_statement(self) -> None:
+        self.assertFalse(hasattr(self.ItemModel, "history"))
+        eligibility = bulk_create_eligibility(self.Item)
+        self.assertTrue(eligibility.eligible, eligibility.reasons)
+        actor = get_user_model().objects.create_user(username="archive-operator")
+        with CaptureQueriesContext(connection) as queries:
+            (result,) = self.Item.create_many(
+                [{"name": "untracked-one"}, {"name": "untracked-two"}],
+                creator_id=actor.pk,
+            )
+
+        self.assertEqual(len(result.ids), 2)
+        inserts = [
+            query["sql"]
+            for query in queries.captured_queries
+            if query["sql"].lstrip().upper().startswith("INSERT")
+        ]
+        self.assertEqual(len(inserts), 1)
+        self.assertIn(self.ItemModel._meta.db_table, inserts[0])
+        self.assertEqual(self.ItemModel.objects.count(), 2)
+
+    def test_create_many_rejects_unknown_actor_without_history(self) -> None:
+        actor = get_user_model().objects.create_user(username="deleted-operator")
+        missing_actor_id = actor.pk
+        actor.delete()
+        with self.assertRaises(CreateManyError) as raised:
+            list(
+                self.Item.create_many(
+                    [{"name": "unknown-actor"}],
+                    creator_id=missing_actor_id,
+                    ignore_permission=True,
+                )
+            )
+        self.assertEqual(raised.exception.failure_index, 0)
+        self.assertIsInstance(raised.exception.cause, get_user_model().DoesNotExist)
+        self.assertFalse(self.ItemModel.objects.exists())
+
+    def test_create_many_does_not_discard_comments_for_untracked_models(self) -> None:
+        with self.assertRaises(CreateManyError):
+            list(
+                self.Item.create_many(
+                    [{"name": "commented"}],
+                    history_comment="Do not silently discard me",
+                    ignore_permission=True,
+                )
+            )
+        self.assertFalse(self.ItemModel.objects.exists())
+
+    def test_create_many_checks_permissions_for_each_untracked_row(self) -> None:
+        with patch.object(
+            self.Item.Permission,
+            "check_create_permission",
+            side_effect=[None, PermissionError("Rejected second row")],
+        ) as permission:
+            with self.assertRaises(CreateManyError) as raised:
+                list(self.Item.create_many([{"name": "first"}, {"name": "second"}]))
+        self.assertEqual(permission.call_count, 2)
+        self.assertEqual(raised.exception.failure_index, 1)
+        self.assertIsInstance(raised.exception.cause, PermissionError)
+        self.assertFalse(self.ItemModel.objects.exists())
+
+    def test_outer_transaction_rolls_back_untracked_batches(self) -> None:
+        with self.assertRaises(CreateManyError):
+            with transaction.atomic():
+                list(
+                    self.Item.create_many(
+                        [{"name": "duplicate"}, {"name": "duplicate"}],
+                        batch_size=1,
+                        ignore_permission=True,
+                    )
+                )
+        self.assertFalse(self.ItemModel.objects.exists())
 
 
 class BulkSqlCreateIntegrationTests(GeneralManagerTransactionTestCase):

@@ -142,6 +142,21 @@ def _signal_receivers_are_framework_owned(model: type[models.Model]) -> bool:
     return True
 
 
+def has_history_configuration(model: type[models.Model]) -> bool:
+    """Distinguish untracked models from nonstandard or incomplete tracking."""
+    if (
+        hasattr(model._meta, "simple_history_manager_attribute")
+        or getattr_static(model, "history", None) is not None
+    ):
+        return True
+
+    sync_receivers, async_receivers = post_save._live_receivers(model)
+    return any(
+        getattr(receiver, "__func__", receiver) is HistoricalRecords.post_save
+        for receiver in (*sync_receivers, *async_receivers)
+    )
+
+
 def _has_default_history_tracker(model: type[models.Model]) -> bool:
     """Allow only the generated history tracker configuration we reproduce.
 
@@ -230,6 +245,33 @@ def _requires_local_search(manager: type["GeneralManager"]) -> bool:
     )
 
 
+def _check_history_eligibility(model: type[models.Model], reasons: list[str]) -> None:
+    if not _has_default_history_tracker(model):
+        reasons.append("custom history tracker configuration")
+    history_model = getattr(getattr(model, "history", None), "model", None)
+    if not isinstance(history_model, type) or not hasattr(
+        history_model, "tracked_fields"
+    ):
+        reasons.append("custom history model")
+    elif any(
+        (
+            *signal._live_receivers(history_model)[0],
+            *signal._live_receivers(history_model)[1],
+        )
+        for signal in (pre_create_historical_record, post_create_historical_record)
+    ):
+        reasons.append("custom history signal receiver")
+    elif (
+        cast(Any, history_model).save is not models.Model.save
+        or cast(Any, history_model).save_base is not models.Model.save_base
+        or not _signal_receivers_are_framework_owned(history_model)
+        or hasattr(history_model, "history_relation")
+    ):
+        reasons.append("custom history model persistence")
+    if not getattr(settings, "SIMPLE_HISTORY_ENABLED", True):
+        reasons.append("simple history is disabled")
+
+
 def bulk_create_eligibility(manager: type["GeneralManager"]) -> BulkCreateEligibility:
     """Explain whether a manager can use the true SQL path for ``create_many``."""
     reasons: list[str] = []
@@ -242,7 +284,12 @@ def bulk_create_eligibility(manager: type["GeneralManager"]) -> BulkCreateEligib
         reasons.append("manager does not use a writable ORM interface")
         return BulkCreateEligibility(False, tuple(reasons))
     model = interface._model
-    if getattr_static(model, "_history_user", None) is not _DEFAULT_HISTORY_USER or any(
+    tracks_history = has_history_configuration(model)
+    history_user_hook = getattr_static(model, "_history_user", None)
+    if (
+        history_user_hook is not _DEFAULT_HISTORY_USER
+        and (tracks_history or history_user_hook is not None)
+    ) or any(
         name in base.__dict__
         for base in model.__mro__
         for name in ("_history_date", "_change_reason")
@@ -379,30 +426,8 @@ def bulk_create_eligibility(manager: type["GeneralManager"]) -> BulkCreateEligib
             break
     if not _signal_receivers_are_framework_owned(model):
         reasons.append("custom Django model signal receiver")
-    elif not _has_default_history_tracker(model):
-        reasons.append("custom history tracker configuration")
-    history_model = getattr(getattr(model, "history", None), "model", None)
-    if not isinstance(history_model, type) or not hasattr(
-        history_model, "tracked_fields"
-    ):
-        reasons.append("custom history model")
-    elif any(
-        (
-            *signal._live_receivers(history_model)[0],
-            *signal._live_receivers(history_model)[1],
-        )
-        for signal in (pre_create_historical_record, post_create_historical_record)
-    ):
-        reasons.append("custom history signal receiver")
-    elif (
-        cast(Any, history_model).save is not models.Model.save
-        or cast(Any, history_model).save_base is not models.Model.save_base
-        or not _signal_receivers_are_framework_owned(history_model)
-        or hasattr(history_model, "history_relation")
-    ):
-        reasons.append("custom history model persistence")
-    if not getattr(settings, "SIMPLE_HISTORY_ENABLED", True):
-        reasons.append("simple history is disabled")
+    if tracks_history:
+        _check_history_eligibility(model, reasons)
     if not _manager_receivers_are_framework_owned(manager):
         reasons.append("custom manager lifecycle signal receiver")
     return BulkCreateEligibility(not reasons, tuple(reasons))
@@ -681,6 +706,7 @@ def create_many_with_bulk_sql(
     mutation = cast(
         OrmMutationCapability, interface.get_capability_handler("orm_mutation")
     )
+    tracks_history = has_history_configuration(model)
     instances: list[models.Model] = []
     for index, record in enumerate(records):
         try:
@@ -694,6 +720,11 @@ def create_many_with_bulk_sql(
             instance = mutation.assign_simple_attributes(interface, model(), simple)
             if model_has_field(instance, "changed_by"):
                 cast(Any, instance).changed_by_id = creator_id
+            elif not tracks_history and creator_id is not None and index == 0:
+                # The canonical writer resolves an explicit actor even without history.
+                get_user_model()._default_manager.using(database_alias).get(
+                    pk=creator_id
+                )
             _validate_scalar_values(instance)
             instances.append(instance)
         except BaseException as error:
@@ -715,6 +746,9 @@ def create_many_with_bulk_sql(
     cast(Any, model)._base_manager.using(database_alias).bulk_create(
         instances, batch_size=len(instances)
     )
+    if not tracks_history:
+        return tuple(instances)
+
     history_user_id: object | None = None
     if creator_id is not None:
         history_user_id = (
