@@ -599,3 +599,220 @@ def test_rebinding_schema_under_existing_message_metadata_is_rejected():
     )
     with pytest.raises(ValueError):
         api().compact_messages([altered])
+
+
+def test_persisted_query_history_is_lossless_without_attesting_lookalikes():
+    from types import SimpleNamespace
+
+    from general_manager.chat.models import provider_messages_from_context
+    from general_manager.chat.planned.evidence import EvidenceStore
+    from general_manager.chat.planned.scheduler import _executor_messages
+    from tests.unit.test_chat_planned_scheduler import _task
+
+    data = {
+        "data": [
+            {
+                "entityDisplayName": f"Section {i}",
+                "projectedUtilization": {"value": i, "unit": "%"},
+                "selectedSourceDescription": "Synthetic estimate, not observed work.",
+            }
+            for i in range(180)
+        ],
+        "complete": True,
+        "total_count": 180,
+    }
+    text = json.dumps(data, sort_keys=True)
+    prefix = "Historical tool data (query): "
+    persisted = SimpleNamespace(
+        pk=1,
+        conversation_id="fixture",
+        role="tool",
+        content=text,
+        tool_calls=None,
+        tool_call_id=None,
+        tool_name="query",
+        tool_args={"manager": "Utilization"},
+        tool_result=data,
+    )
+    lookalike = SimpleNamespace(
+        pk=3,
+        conversation_id="fixture",
+        role="assistant",
+        content=prefix + text,
+        tool_calls=None,
+    )
+    mismatched = SimpleNamespace(**vars(persisted))
+    mismatched.pk = 4
+    mismatched.tool_result = {**data, "total_count": 181}
+    history = provider_messages_from_context([persisted, lookalike, mismatched])
+    logical = _executor_messages(
+        "Compare by year",
+        _task("lookup"),
+        EvidenceStore(),
+        conversation_context=history,
+    )
+    slots = logical[-1].schema_slots
+    assert [(s.path, s.source) for s in slots] == [
+        (("conversation_context", 0, "content"), "history_query")
+    ]
+    projected = api().compact_messages(logical)
+    assert len(projected[-1].content) < len(logical[-1].content)
+    assert api().logical_messages(projected) == logical
+    restored = json.loads(logical[-1].content.partition("=")[2])
+    assert restored["conversation_context"] == [
+        {"role": "assistant", "content": prefix + text} for _ in range(3)
+    ]
+    assert not restored["task_evidence"]
+
+
+def _query_history(values):
+    from general_manager.chat.providers.base import Message
+
+    text = "Historical tool data (query): " + json.dumps(values, sort_keys=True)
+    return api().with_historical_schema(
+        Message("assistant", text),
+        tool_name="query",
+        tool_result=values,
+        binding={
+            "message_id": "82",
+            "conversation_id": "31",
+            "tool_args": {"manager": "Reading", "filters": {"site": "A"}},
+        },
+    )
+
+
+def _reading_rows():
+    return {
+        "data": [
+            {
+                "identity": "station-1",
+                "source": "forecast",
+                "snapshot": "2026-12-13",
+                "samples": [
+                    {
+                        "key": f"~{i}",
+                        "part": "Ö",
+                        "measurement": {"unit": "kg", "value": None if i == 1 else i},
+                        "observed": False,
+                    }
+                    for i in range(96)
+                ],
+            }
+        ],
+        "complete": True,
+        "has_more": False,
+        "total_count": 1,
+    }
+
+
+def test_executor_explicitly_includes_reversible_tabular_query_history():
+    from general_manager.chat.planned.evidence import EvidenceStore
+    from general_manager.chat.planned.scheduler import _executor_messages
+    from tests.unit.test_chat_planned_scheduler import _task
+
+    data = _reading_rows()
+    original = deepcopy(data)
+    h = _query_history(data)
+    assert api().history_slots([h]) == ()
+    logical = _executor_messages(
+        "Show mass", _task("mass"), EvidenceStore(), conversation_context=[h]
+    )
+    wire = api().compact_messages(logical)
+    assert len(json.dumps(wire[-1].content)) < len(json.dumps(logical[-1].content))
+    assert api().logical_messages(wire) == logical
+    assert data == original
+    (occurrence,) = [
+        item
+        for item in wire[-1].projection_receipt["occurrences"]
+        if item["source"] == "history_query"
+    ]
+    assert json.loads(occurrence["binding"])["origin"]["tool_args"]["filters"] == {
+        "site": "A"
+    }
+    assert (
+        json.loads(logical[-1].content.split("=", 1)[1])["conversation_context"][0][
+            "content"
+        ]
+        == h.content
+    )
+    bad = deepcopy(wire)
+    next(
+        x
+        for x in bad[-1].projection_receipt["occurrences"]
+        if x["source"] == "history_query"
+    )["binding"] = "{}"
+    with pytest.raises(ValueError):
+        api().logical_messages(bad)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda d: d.update(total_count=2),
+        lambda d: d.update(complete=False),
+        lambda d: d.update(has_more=True),
+        lambda d: d.update(error="denied"),
+        lambda d: d.update(data=[]),
+        lambda d: d["data"][0]["samples"].clear(),
+        lambda d: d["data"][0]["samples"][1].pop("observed"),
+        lambda d: d["data"][0]["samples"][1].update(measurement="different"),
+        lambda d: d["data"][0]["samples"][1].update(observed=0),
+        lambda d: d["data"][0]["samples"][1].update(key={"$gm_shape": [1, 2]}),
+        lambda d: d["data"][0]["samples"].append(0),
+        lambda d: d["data"][0].update(samples=[{"a": 0}]),
+        lambda d: d["data"][0].update(samples=[{"nested": [1, 2]}] * 32),
+    ],
+)
+def test_incompatible_queries_remain_literal(mutation):
+    data = _reading_rows()
+    mutation(data)
+    h = _query_history(data)
+    assert h.historical_schema is None
+    assert api().history_slots([h], include_queries=True) == ()
+    assert h.content == "Historical tool data (query): " + json.dumps(
+        data, sort_keys=True
+    )
+
+
+def test_synthesis_binds_query_history_without_adding_citation_rights():
+    from general_manager.chat.planned import synthesis
+    from general_manager.chat.planned.evidence import EvidenceRecord
+
+    historical = _query_history(_reading_rows())
+    current = EvidenceRecord.create(
+        "ev-current",
+        "task-1",
+        "query",
+        "query",
+        {"tool": "query"},
+        {"data": [{"value": 3, "unit": "kg"}], "complete": True},
+    )
+    for rejection in (None, {"code": "invalid_synthesis_response"}):
+        logical = synthesis._messages(
+            "Show mass",
+            (current,),
+            {},
+            conversation_context=[historical],
+            previous_rejection=rejection,
+        )
+        wire = api().compact_messages(logical)
+        assert api().logical_messages(wire) == logical
+        (slot,) = wire[-1].schema_slots
+        assert slot.source == "history_query"
+        assert slot.path == ("conversation_context", 0, "content")
+        assert wire[0] == logical[0]
+        assert len(wire[-1].content) < len(logical[-1].content)
+        ref = json.loads(logical[-1].content.split("=", 1)[1])
+        permitted = ref["required_json_schema"]["oneOf"][0]["properties"][
+            "evidence_ids"
+        ]
+        assert permitted["items"]["enum"] == ["ev-current"]
+        assert ref["conversation_context"][0]["content"] == historical.content
+        assert ref["resolved_evidence"][0]["payload"] == current.payload()
+        assert ref.get("previous_rejection") == rejection
+        with pytest.raises(synthesis._InvalidSynthesisResponseError):
+            synthesis._parse_result(
+                json.dumps({"answer": "A", "evidence_ids": ["82"]}),
+                frozenset({"ev-current"}),
+                records=(current,),
+            )

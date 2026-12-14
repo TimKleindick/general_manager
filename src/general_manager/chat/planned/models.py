@@ -324,8 +324,20 @@ class CalculationBinding:
                     and "*" not in self.value_path
                 )
                 or (
-                    (self.combine_groups or self.rollup_prefix is not None)
-                    and not any("*" in path for path in self.group_by)
+                    not any("*" in path for path in self.group_by)
+                    and (
+                        self.rollup_prefix is not None
+                        or (
+                            self.combine_groups
+                            and (
+                                not self.group_by
+                                or "*" in self.value_path
+                                or not self.unit_path
+                                or "*" in self.unit_path
+                                or any("*" in path for path in self.utc_year_by)
+                            )
+                        )
+                    )
                 )
                 or len(self.selected_groups) > 48
                 or any(
@@ -591,3 +603,4 @@ class ValidatedPlan:
     intent: PlanIntent
     tasks: tuple[PlannedTask, ...]
     clarification_language: str | None = None
+    clarification_topic: str | None = None

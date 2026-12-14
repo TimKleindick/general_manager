@@ -7,7 +7,7 @@ from general_manager.chat.planned.calculation_scope import (
     grouped_rollup_paths,
     has_child_group,
     selected_child_groups,
-    selected_root_groups,
+    root_reduction_groups,
 )
 from general_manager.chat.planned.calculations import CalculationError
 from general_manager.chat.planned.evidence import EvidenceStore
@@ -109,7 +109,6 @@ def expand_group_calculations(
                     ]
                 )
             else:
-                groups = selected_root_groups(rows, binding)
                 operand_sets = [
                     [["data", indices[0]]]
                     if "*" in binding.value_path
@@ -117,7 +116,7 @@ def expand_group_calculations(
                         ["data", row_index, *binding.value_path]
                         for row_index in indices
                     ]
-                    for indices in groups.values()
+                    for indices in root_reduction_groups(rows, binding)
                 ]
             for paths in operand_sets:
                 actions.append(

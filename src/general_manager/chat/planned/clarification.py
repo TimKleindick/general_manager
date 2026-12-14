@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 QUESTIONS = {
     "en": {
+        "threshold_period": "Should the threshold apply to the whole year or to at least one month?",
         "criterion": "Which criterion should I use?",
         "metric": "Which metric should I use?",
         "horizon": "What time period should I consider?",
@@ -17,6 +18,7 @@ QUESTIONS = {
         "source_edition": "Which edition should I use? Please give its month or publication date.",
     },
     "de": {
+        "threshold_period": "Soll ich den Wert für das Gesamtjahr prüfen oder genügt es, wenn die Bedingung in mindestens einem Monat erfüllt ist?",
         "criterion": "Welches Kriterium soll ich verwenden?",
         "metric": "Welche Kennzahl soll ich verwenden?",
         "horizon": "Welchen Zeitraum soll ich betrachten?",
@@ -30,6 +32,7 @@ QUESTIONS = {
         "source_edition": "Welche Ausgabe soll ich verwenden? Bitte nenne den Monat oder das Veröffentlichungsdatum.",
     },
     "fr": {
+        "threshold_period": "Le seuil doit-il s'appliquer à l'ensemble de l'année ou à au moins un mois ?",
         "criterion": "Quel critère dois-je utiliser ?",
         "metric": "Quel indicateur dois-je utiliser ?",
         "horizon": "Quelle période dois-je considérer ?",
@@ -44,6 +47,7 @@ QUESTIONS = {
     },
 }
 PLANNER_CLARIFICATION_LANGUAGES = tuple(QUESTIONS)
+PLANNER_CLARIFICATION_TOPICS = ("source_edition", "threshold_period")
 CLARIFICATION_REQUIREMENTS = tuple(QUESTIONS["en"])
 CLARIFICATION_SCHEMA = {
     "type": "object",

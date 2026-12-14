@@ -59,6 +59,7 @@ from general_manager.chat.planned.config import (
     build_profile_provider,
     profile_for_role,
 )
+from general_manager.chat.planned.contract import GROUP_SHARE_RULE, NESTED_SUBTOTAL_RULE
 from general_manager.chat.planned.events import (
     PLANNED_PUBLIC_MESSAGES,
     planned_done_event,
@@ -85,7 +86,10 @@ from general_manager.chat.planned.planner import (
     PlanningResult,
     plan_request,
 )
-from general_manager.chat.planned.clarification import render_clarification
+from general_manager.chat.planned.clarification import (
+    PLANNER_CLARIFICATION_TOPICS,
+    render_clarification,
+)
 from general_manager.chat.planned.choice_context import (
     ChoiceContext,
     clarification_metadata,
@@ -724,11 +728,11 @@ def _executor_instruction(*, deferred: bool, pending_schemas: bool) -> str:
         "When only exact source groups are requested, bind selected_groups to every requested "
         "group key in grouping-field order before calculating. A partial set is invalid "
         "when any requested group is missing. "
-        "When a declared sum asks for one subtotal over several nested periods, bind it "
+        "When a subtotal combines several explicitly requested child groups, bind it "
         "with its exact selected_groups and combine_groups=true. "
         "For two subtotals, use one binding per subtotal and use their calculation evidence "
-        "for the difference. When one requirement asks for a subtotal per entity across "
-        "nested periods, bind all exact entity/period keys and rollup_prefix=1 with the "
+        "for the difference. When rolling up explicitly selected child periods per entity, "
+        "bind all exact entity/period keys and rollup_prefix=1 with the "
         "entity as the first group_by field. Use the resulting entity subtotals as operands. "
         "A group key lists values in group_by order. "
         "Request independent read tools together when possible; execution remains in supplied order. "
@@ -753,8 +757,11 @@ def _executor_instruction(*, deferred: bool, pending_schemas: bool) -> str:
         "For one filtered source and one non-count reduction, a verified complete empty "
         "source supports finishing with the linked query and required schema evidence. "
         "Report no matching records; never substitute a numeric zero for absence. "
-        "If matching records could change the requested answer, first query authorized readable labels "
-        "and the requested facts for those candidates, together when possible. Only if the user still "
+        "For an identity-only requirement select only the entity's own key and readable label. "
+        "Add minimal authorized context to distinguish ambiguous matches. Omit related IDs and "
+        "group labels unless needed for that distinction or an explicitly required relationship. "
+        "Never infer hidden identities. For substantive reads include all requested facts and "
+        "necessary scope, together with authorized candidate labels when relevant. Only if the user still "
         "needs to choose, use clarify_selector with its linked requirement_id, language and selector "
         "evidence_id/observed unique name, designation or meaningful business code. Never present "
         "internal database IDs as choices. "
@@ -794,7 +801,7 @@ def _executor_instruction(*, deferred: bool, pending_schemas: bool) -> str:
         "violation without inventing business facts or evidence."
     )
     if deferred:
-        instruction += DEFERRED_INSTRUCTION
+        instruction += DEFERRED_INSTRUCTION + " " + GROUP_SHARE_RULE
     if pending_schemas:
         instruction += SCHEMA_BINDING_INSTRUCTION
     return instruction
@@ -850,7 +857,7 @@ def _executor_messages(
         )
         for index, item in enumerate(records)
         if item.kind == "schema"
-    ) + history_slots(visible_history)
+    ) + history_slots(visible_history, include_queries=True)
     slots += tuple(
         SchemaSlot(
             ("dependency_evidence", index, "payload"),
@@ -884,7 +891,9 @@ def _executor_messages(
         "required_action_schema": executor_action_schema(
             bind_group_sums=can_bind_group_sums
         ),
-        "valid_action_examples": executor_action_examples(),
+        "valid_action_examples": executor_action_examples(
+            bind_group_sums=can_bind_group_sums
+        ),
         "task": {
             "task_id": task.task_id,
             "objective": task.objective,
@@ -968,6 +977,15 @@ def _executor_messages(
 
 def _parse_action(text: str) -> Mapping[str, object] | None:
     return _parse_action_with_feedback(text)[0]
+
+
+def _subtotal_guidance(binding: object) -> str | None:
+    """Explain the nested case only after the ordinary binding parser rejects it."""
+    if isinstance(binding, Mapping) and binding.get("combine_groups") is True:
+        path = binding.get("value_path")
+        if isinstance(path, list) and "*" in path:
+            return NESTED_SUBTOTAL_RULE
+    return None
 
 
 def _parse_action_with_feedback(
@@ -1103,6 +1121,7 @@ def _parse_action_with_feedback(
                 "invalid_calculation_binding",
                 "$.binding",
                 "a requirement ID and structured calculation binding",
+                detail=_subtotal_guidance(parsed["binding"]),
             )
     if action == "calculate_groups":
         requests = parsed["requests"]
@@ -1140,6 +1159,7 @@ def _parse_action_with_feedback(
                         "invalid_calculation_binding",
                         f"$.requests[{index}].binding",
                         "a valid direct query sum binding with exact selected group keys",
+                        detail=_subtotal_guidance(request["binding"]),
                     )
             seen.add(request["requirement_id"])
     if action == "calculate_batch":
@@ -3018,11 +3038,15 @@ async def iter_planned_read_events(
     )
     if prepared.plan.intent == "clarification":
         language = prepared.plan.clarification_language
+        topic = prepared.plan.clarification_topic
+        if topic is None or topic not in PLANNER_CLARIFICATION_TOPICS:
+            yield planned_error_event("invalid_plan")
+            return
         try:
             if prepared.choice_context is not None:
-                prepared.choice_context.check_clarification(("source_edition",))
+                prepared.choice_context.check_clarification((topic,))
             answer = render_clarification(
-                {"language": language, "requirements": ["source_edition"]}
+                {"language": language, "requirements": [topic]}
             )
         except ValueError:
             yield planned_error_event("invalid_plan")

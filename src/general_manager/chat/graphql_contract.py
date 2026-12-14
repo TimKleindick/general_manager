@@ -809,18 +809,20 @@ def compile_read_contract(schema: GraphQLSchema) -> _CompiledContract:
         return compiled
 
 
-def capture_manager_contract(manager: str) -> tuple[dict[str, Any] | None, str]:
-    """Export one manager from its compiled schema generation, without reflection."""
+def _manager_contract_view(manager: str) -> tuple[Mapping[str, Any] | None, str]:
+    """Read the immutable exposed contract and snapshot of the current generation."""
     schema = getattr(GraphQL.get_schema(), "graphql_schema", None)
     if not isinstance(schema, GraphQLSchema):
         return None, ""
     compiled = compile_read_contract(schema)
     full = compiled.contracts.get(manager)
-    return (
-        (None, "")
-        if full is None
-        else (_export_public(full), compiled.snapshots[manager])
-    )
+    return (None, "") if full is None else (full, compiled.snapshots[manager])
+
+
+def capture_manager_contract(manager: str) -> tuple[dict[str, Any] | None, str]:
+    """Public callers receive a detached mutable export of the same generation."""
+    full, snapshot = _manager_contract_view(manager)
+    return (None if full is None else _export_public(full)), snapshot
 
 
 def manager_schema(manager: str) -> dict[str, Any] | None:

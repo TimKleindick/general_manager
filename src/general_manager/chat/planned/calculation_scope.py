@@ -7,6 +7,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
+from general_manager.chat.planned.contract import GROUP_SHARE_BINDING
 from general_manager.chat.planned.evidence import EvidenceStore
 from general_manager.chat.planned.models import CalculationBinding, PlannedTask
 
@@ -121,8 +122,18 @@ def selected_root_groups(
     return {key: groups[key] for key in keys}
 
 
+def root_reduction_groups(
+    rows: list[Any], binding: CalculationBinding
+) -> list[list[int]]:
+    """Keep complete row membership when combining explicitly selected root keys."""
+    groups = selected_root_groups(rows, binding)
+    if binding.combine_groups:
+        return [[index for indices in groups.values() for index in indices]]
+    return list(groups.values())
+
+
 def has_child_group(binding: CalculationBinding) -> bool:
-    return any("*" in path for path in binding.group_by)
+    return any("*" in path for path in (*binding.group_by, *binding.utc_year_by))
 
 
 def child_group_key(
@@ -135,7 +146,11 @@ def child_group_key(
     ]
     if any(value is None for value in values):
         _invalid("child grouping requires observed non-null group fields.")
-    return [*values, *(_utc_year(_field(row, p)) for p in binding.utc_year_by)]
+    years = [
+        _utc_year(_bound_value(row, _bound_unit_path(field, binding.value_path, path)))
+        for field in binding.utc_year_by
+    ]
+    return [*values, *years]
 
 
 def observed_child_groups(
@@ -184,6 +199,7 @@ def _selected_child_group(
     parent_binding = replace(
         binding,
         group_by=parent_fields,
+        utc_year_by=tuple(path for path in binding.utc_year_by if "*" not in path),
         selected_groups=(),
         combine_groups=False,
         rollup_prefix=None,
@@ -277,6 +293,105 @@ def expand_child_group_anchor(
         if json.dumps(group_key(row, binding), sort_keys=True) == group
         for path in _bound_paths(row, binding.value_path)
     ]
+
+
+def _compatible_share_sums(part: CalculationBinding, whole: CalculationBinding) -> bool:
+    """Check only binding shape. A later operand must still prove one exact group."""
+    return bool(
+        part.value_path
+        and part.unit_path
+        and part.group_by
+        and not has_child_group(part)
+        and not part.utc_year_by
+        and len(part.selected_groups) <= 1
+        and not part.combine_groups
+        and part.rollup_prefix is None
+        and whole == replace(part, group_by=(), selected_groups=())
+    )
+
+
+def _check_declared_share(
+    task: PlannedTask, requirement_id: str, part: CalculationBinding
+) -> None:
+    """Reject a doomed grouped sum before an immutable numerator assignment."""
+    declared = {req.requirement_id: req for req in task.requirements}
+    for req in task.requirements:
+        if req.operation != "percentage" or req.binding is None:
+            continue
+        sources = req.binding.source_requirement_ids
+        if len(sources) != 2 or sources[0] != requirement_id:
+            continue
+        total = declared.get(sources[1])
+        if total is None or total.operation != "sum" or total.binding is None:
+            continue
+        whole = total.binding
+        if (
+            whole.value_path
+            and not whole.group_by
+            and not _compatible_share_sums(part, whole)
+        ):
+            _invalid(
+                "This percentage needs one parent group within the full sum. "
+                + GROUP_SHARE_BINDING
+            )
+
+
+def _selected_percentage_scope(
+    operands: Sequence["CalculationOperand"],
+    store: EvidenceStore,
+    task_id: str,
+    binding: CalculationBinding,
+    scopes: list[Mapping[str, Any]],
+) -> dict[str, object]:
+    """Prove one explicit group is a proper subset of one complete query sum."""
+    if len(binding.source_requirement_ids) != 2:
+        _invalid("A selected percentage needs two declared operands.")
+    sources = []
+    for operand, source in zip(operands, binding.source_requirement_ids, strict=True):
+        record = store.get(operand.evidence_id)
+        if (
+            record is None
+            or operand.path != ("value",)
+            or not store.is_linked_to(task_id, source, operand.evidence_id)
+        ):
+            _invalid("The percentage must preserve numerator and denominator order.")
+        payload = record.payload()
+        if payload.get("operation") != "sum":
+            _invalid("A selected percentage requires two direct sums.")
+        sources.append(CalculationBinding.from_mapping(payload["binding"]))
+    part, whole = sources
+    numerator, denominator = scopes
+    # A linked operand can identify one already verified subtotal after a
+    # grouped reduction. Apply the same key checks as an upfront selection
+    # without changing the stored binding or choosing a group by position.
+    if not part.selected_groups and len(numerator["groups"]) == 1:
+        try:
+            part = replace(part, selected_groups=(tuple(numerator["groups"][0]),))
+        except ValueError:
+            _invalid("The selected subtotal needs a single explicit group key.")
+    if (
+        not _compatible_share_sums(part, whole)
+        or len(part.selected_groups) != 1
+        or numerator["groups"] != [list(part.selected_groups[0])]
+        or denominator["groups"] != [[]]
+        or not numerator["unit"]
+        or numerator["population_complete"] is not True
+        or denominator["population_complete"] is not True
+        or not {tuple(path) for path in numerator["leaf_paths"]}
+        < {tuple(path) for path in denominator["leaf_paths"]}
+    ):
+        _invalid("The percentage requires one selected group within its full total.")
+    return {
+        **numerator,
+        "unit": "%",
+        "percentage_sources": {
+            "numerator": operands[0].evidence_id,
+            "denominator": operands[1].evidence_id,
+            "numerator_paths": numerator["leaf_paths"],
+            "denominator_paths": denominator["leaf_paths"],
+            "unit": numerator["unit"],
+        },
+    }
 
 
 def calculation_scope(
@@ -396,10 +511,17 @@ def calculation_scope(
                 expected = set(selected_paths)
                 indices = sorted({cast(int, path[1]) for path in selected_paths})
             else:
-                group = group_key(rows[first_path[1]], binding)
-                indices = selected_root_groups(rows, binding).get(
-                    json.dumps(group, sort_keys=True, allow_nan=False), []
-                )
+                if binding.combine_groups:
+                    if operation != "sum":
+                        _invalid("Combined root groups require a sum.")
+                    [indices] = root_reduction_groups(rows, binding)
+                    combined_groups = [list(key) for key in binding.selected_groups]
+                    group = []
+                else:
+                    group = group_key(rows[first_path[1]], binding)
+                    indices = selected_root_groups(rows, binding).get(
+                        json.dumps(group, sort_keys=True, allow_nan=False), []
+                    )
                 if not indices:
                     _invalid("the root group is outside the declared selection.")
                 expected = {
@@ -471,18 +593,26 @@ def calculation_scope(
                 "derived bindings require population-verified predecessor calculations."
             )
         scopes.append(payload["scope"])
+    selected_share = (
+        operation == "percentage"
+        and len(scopes) == 2
+        and scopes[0].get("group_by") != scopes[1].get("group_by")
+    )
     for key in (
         "query_evidence_id",
         "query_call_identity",
         "value_path",
-        "group_by",
+        *(() if selected_share else ("group_by",)),
         "utc_year_by",
+        "percentage_sources",
         "unit",
         "population_complete",
         *(("conversion",) if any("conversion" in scope for scope in scopes) else ()),
     ):
         if any(scope.get(key) != scopes[0].get(key) for scope in scopes):
             _invalid("derived operands have incompatible populations, fields or units.")
+    if selected_share:
+        return _selected_percentage_scope(operands, store, task_id, binding, scopes)
     result = dict(scopes[0])
     # Scope records source membership, while operands preserve arithmetic multiplicity.
     # Shared ancestors must not double their metadata at every derivation depth.
@@ -622,6 +752,48 @@ def validate_calculation_binding_evidence(
             for records in sources
         ):
             _invalid("Derived bindings require calculation evidence for every source.")
+        if requirement.operation == "percentage" and len(sources) == 2:
+            declared = {req.requirement_id: req for req in task.requirements}
+            part, total = (declared.get(key) for key in binding.source_requirement_ids)
+            if part is None or total is None:
+                _invalid("A percentage requires declared sources.")
+            if (
+                part.operation == total.operation == "sum"
+                and part.binding is not None
+                and part.binding.group_by
+                and total.binding is not None
+                and not total.binding.group_by
+            ):
+                # Summing a group and its population is invalid. Prove every
+                # candidate with the actual ordered operation, without selecting
+                # a numerator or publishing any of the provisional results.
+                groups, totals = sources
+                if (
+                    len(totals) != 1
+                    or len(groups) != len(store.for_requirement(task.task_id, part))
+                    or totals != store.for_requirement(task.task_id, total)
+                ):
+                    _invalid("A group share requires matching sums and one total.")
+                denominator = CalculationOperand(totals[0].evidence_id, ("value",))
+                seen: set[tuple[str | int, ...]] = set()
+                for group in groups:
+                    result = calculate_evidence(
+                        "binding-validation",
+                        task.task_id,
+                        "percentage",
+                        [
+                            CalculationOperand(group.evidence_id, ("value",)),
+                            denominator,
+                        ],
+                        store,
+                        require_linked=True,
+                        binding=binding,
+                    )
+                    paths = result.payload()["scope"]["leaf_paths"]
+                    if any(tuple(path) in seen for path in paths):
+                        _invalid("Group candidates must not repeat source rows.")
+                    seen.update(tuple(path) for path in paths)
+                return
         # Verify all linked predecessors without publishing a new calculation.
         # The sum is only a numeric/provenance probe, not the requested operation;
         # its operand selection/order remains the executor's responsibility.
@@ -698,14 +870,13 @@ def validate_calculation_binding_evidence(
                     else selected_child_groups(rows, binding).values()
                 )
             else:
-                groups = selected_root_groups(rows, binding)
                 path_groups = (
                     [
                         ("data", index, *path)
                         for index in indices
                         for path in _bound_paths(rows[index], binding.value_path)
                     ]
-                    for indices in groups.values()
+                    for indices in root_reduction_groups(rows, binding)
                 )
             for paths in path_groups:
                 calculation_scope(
@@ -718,6 +889,8 @@ def validate_calculation_binding_evidence(
         except CalculationError as exc:
             errors.append(str(exc))
         else:
+            if requirement.operation == "sum" and binding.group_by:
+                _check_declared_share(task, requirement_id, binding)
             return
     _invalid(
         errors[-1]

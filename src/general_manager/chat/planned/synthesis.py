@@ -280,7 +280,13 @@ _SYNTHESIS_INSTRUCTION = "".join(
         "native units and explain the missing alignment or conversion. Never subtract, "
         "divide, convert or calculate a comparison in prose without eligible "
         "calculation evidence for that comparison. Do not equate no conversion "
-        "evidence with zero or claim data is universally unavailable. ",
+        "evidence with zero or claim data is universally unavailable. "
+        "For first-crossing questions, apply the exact operator to comparable "
+        "observations in verified order. Explicitly identify and cite the earliest "
+        "documented match in scope with its date or period, value and unit. "
+        "Disclose gaps (missing is not zero). With incomplete coverage, qualify "
+        "the result as earliest observed or no match observed within that coverage. "
+        "State an actual first crossing only if the evidence establishes it. ",
         RANKING_POPULATION_RULE,
         CALENDAR_SCOPE_RULE,
         CLARIFICATION_CHOICE_RULE,
@@ -325,6 +331,57 @@ _SYNTHESIS_INSTRUCTION = "".join(
         "even as an alternative or inside the question. In the offer, name the verified interval or cutoff rather than the value. "
         "Do not mention provider diagnostics.",
     )
+)
+
+
+_SEARCH_SCOPE_GUIDANCE = (
+    " Native query results reflect data visible in the current context. A complete query "
+    "covers its filtered result only. For open-ended searches, label matches as found in "
+    "the visible data unless the full requested population is established. For a fully "
+    "covered requested set or single-record facts, omit this qualification. "
+    "Preserve supported matches and never infer hidden records or denied access. "
+    "A partial page, null or error cannot establish absence."
+)
+_EMPTY_SCOPE_GUIDANCE = (
+    " Even on follow-ups, explicitly report no match in the visible data only if the relevant search is complete and empty. "
+    "This proves neither nonexistence nor a dependent count of zero."
+)
+
+
+def _query_scope_guidance(evidence: list[dict[str, object]]) -> str:
+    """Use current native receipts only. Page completeness is not population coverage."""
+    guidance = ""
+    for item in evidence:
+        provenance = item["provenance"]
+        page = item["payload"]
+        if not (
+            item["kind"] == "query"
+            and isinstance(provenance, Mapping)
+            and provenance.get("tool") == "query"
+            and isinstance(page, Mapping)
+            and page.get("status") != "error"
+            and isinstance(page.get("data"), list)
+        ):
+            continue
+        guidance = _SEARCH_SCOPE_GUIDANCE
+        if (
+            not page["data"]
+            and page.get("complete") is True
+            and page.get("has_more") is False
+            and type(page.get("total_count")) is int
+            and page["total_count"] == 0
+        ):
+            return _SEARCH_SCOPE_GUIDANCE + _EMPTY_SCOPE_GUIDANCE
+    return guidance
+
+
+_RATE_BASIS_GUIDANCE = (
+    " When explaining a requested rate or share, give the underlying amount and "
+    "reference quantity with their units if current eligible evidence establishes "
+    "both for the same scope. Cite the supporting results. Respect requests for "
+    "the result alone and avoid extra breakdowns. If a requested component is "
+    "missing, identify the gap alongside the supported results. Never infer units, "
+    "reuse historical values or substitute zero for missing data."
 )
 
 
@@ -478,15 +535,16 @@ def _messages(
         )
         for index, record in enumerate(records)
         if record.kind == "schema"
-    ) + history_slots(visible_history)
+    ) + history_slots(visible_history, include_queries=True)
     schema = (
         response_schema
         if response_schema is not None
         else _response_schema(records, choice_context)
     )
+    evidence = _evidence_data(records)
     reference: dict[str, object] = {
         "original_request": user_text,
-        "resolved_evidence": _evidence_data(records),
+        "resolved_evidence": evidence,
         "conversation_context": [
             {"role": message.role, "content": message.content}
             for message in visible_history
@@ -511,7 +569,16 @@ def _messages(
             if isinstance(configured_context, str) and configured_context.strip()
             else []
         ),
-        Message(role="system", content=_SYNTHESIS_INSTRUCTION),
+        Message(
+            role="system",
+            content=_SYNTHESIS_INSTRUCTION
+            + _query_scope_guidance(evidence)
+            + (
+                _RATE_BASIS_GUIDANCE
+                if any(record.kind == "calculation" for record in records)
+                else ""
+            ),
+        ),
         reference_message(
             reference,
             slots,

@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING, NoReturn, cast
 if TYPE_CHECKING:
     from general_manager.chat.planned.evidence import EvidenceStore
 
-from general_manager.chat.planned.clarification import PLANNER_CLARIFICATION_LANGUAGES
+from general_manager.chat.planned.clarification import (
+    PLANNER_CLARIFICATION_LANGUAGES,
+    PLANNER_CLARIFICATION_TOPICS,
+)
 from general_manager.chat.planned.contract import (
     CALCULATION_OPERATIONS,
     COMPLETION_CRITERIA_RULE,
@@ -519,7 +522,12 @@ def validate_plan(payload: object) -> ValidatedPlan:
             _invalid(
                 "Unsupported clarification language.", path="$.clarification.language"
             )
-        if value["requirements"] != ["source_edition"]:
+        requirements = value["requirements"]
+        if (
+            not isinstance(requirements, list)
+            or len(requirements) != 1
+            or requirements[0] not in PLANNER_CLARIFICATION_TOPICS
+        ):
             _invalid(
                 "Unsupported planner clarification.",
                 path="$.clarification.requirements",
@@ -531,7 +539,10 @@ def validate_plan(payload: object) -> ValidatedPlan:
                 expected="[]",
             )
         return ValidatedPlan(
-            intent="clarification", tasks=(), clarification_language=language
+            intent="clarification",
+            tasks=(),
+            clarification_language=language,
+            clarification_topic=requirements[0],
         )
     _exact_keys(mapping, _PLAN_KEYS, "$")
     if not isinstance(intent, str) or intent not in _INTENTS:
