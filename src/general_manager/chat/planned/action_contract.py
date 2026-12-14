@@ -59,14 +59,16 @@ CALCULATION_EVIDENCE_RULE = (
 _MAX_DIAGNOSTIC_CHARACTERS = 1024
 
 
-def executor_action_examples() -> list[dict[str, object]]:
+def executor_action_examples(
+    *, bind_group_sums: bool = False
+) -> list[dict[str, object]]:
     """Serialize nested bindings from their owning types, with explicit placeholders."""
     from general_manager.chat.planned.models import (
         CalculationBinding,
         ConversionBinding,
     )
 
-    return [
+    examples: list[dict[str, object]] = [
         {
             "action": "bind_calculation",
             "requirement_id": "calculation_requirement_id",
@@ -89,6 +91,30 @@ def executor_action_examples() -> list[dict[str, object]]:
             ).as_mapping(),
         }
     ]
+    if bind_group_sums:
+        binding = CalculationBinding(
+            source_requirement_ids=("query_requirement_id",),
+            value_path=("items", "*", "amount"),
+            group_by=(("entity_id",), ("source",), ("items", "*", "basis")),
+            unit_path=("items", "*", "unit"),
+            selected_groups=(
+                ("entity_a", "requested_source", "requested_basis"),
+                ("entity_b", "requested_source", "requested_basis"),
+            ),
+        )
+        examples.append(
+            {
+                "action": "calculate_groups",
+                "requests": [
+                    {
+                        "requirement_id": "sum_requirement_id",
+                        "query_evidence_id": "query_evidence_id",
+                        "binding": binding.as_mapping(),
+                    }
+                ],
+            }
+        )
+    return examples
 
 
 def executor_action_schema(*, bind_group_sums: bool = False) -> dict[str, Any]:
@@ -216,6 +242,13 @@ def executor_action_schema(*, bind_group_sums: bool = False) -> dict[str, Any]:
     group_sum_admission = (
         "For a deferred ordinary direct sum whose binding_actions includes calculate_groups, "
         "include the exact binding in the same request. "
+        "Use the requested scope and verified query selections to identify the basis, "
+        "never row order or which values are numeric. For a subset, list every requested "
+        "observed key in selected_groups in group_by order, preserving all scope dimensions. "
+        "Unrequested groups may contain nulls. Keep measured zeros and never omit or "
+        "replace a missing value within a requested group. Do not guess an unclear basis. "
+        "For rates, match numerator and denominator scope. Sum distinct period amounts "
+        "before dividing and count a shared denominator only once. "
         "Other deferred operations use bind_calculation first. "
         if bind_group_sums
         else "Deferred requirements must be bound before using this action. "

@@ -494,6 +494,34 @@ class GraphQLIdentityScalarIntegrationTests(GeneralManagerTransactionTestCase):
             {"code": "CAT-001", "name": "Category"},
         )
 
+    def test_missing_reference_keeps_null_and_unrelated_scalar_id(self) -> None:
+        owner = self.AutoRecord.Interface._model.objects.create(
+            name="Owner", external_id=0
+        )
+        self.Asset.Interface._model.objects.create(
+            name="Unassigned",
+            owner=owner,
+            token=self.UuidRecord.Interface._model.objects.create(name="Token"),
+            category=self.CodeRecord.Interface._model.objects.create(
+                code="CAT-NULL", name="Category"
+            ),
+            alternate=None,
+        )
+        response = self.query(
+            "{ identityAssetList { items { ownerId alternateId owner { externalId } } } }"
+        )
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["identityAssetList"]["items"],
+            [
+                {
+                    "ownerId": str(owner.pk),
+                    "alternateId": None,
+                    "owner": {"externalId": 0},
+                }
+            ],
+        )
+
     def test_raw_foreign_key_outputs_are_id_and_relations_stay_objects(self) -> None:
         fields = self._schema().graphql_schema.get_type("IdentityAssetType").fields
         for name in ("ownerId", "tokenId", "categoryId"):

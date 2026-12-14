@@ -29,6 +29,44 @@ def test_unsupported_block_reason_is_rejected_instead_of_normalized(reason):
     assert _parse_action(json.dumps({"action": "block", "reason": reason})) is None
 
 
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("pending_schemas", [False, True])
+def test_executor_distinguishes_identity_lookups_from_substantive_reads(
+    deferred, pending_schemas
+):
+    from general_manager.chat.planned.scheduler import _executor_instruction
+
+    prompt = _executor_instruction(deferred=deferred, pending_schemas=pending_schemas)
+    assert "identity-only requirement" in prompt
+    assert "own key and readable label" in prompt
+    assert "distinguish ambiguous matches" in prompt
+    assert "Never infer hidden identities" in prompt
+    assert "For substantive reads" in prompt
+    assert "requested facts" in prompt
+    assert "clarify_selector" in prompt
+
+
+def test_executor_keeps_identity_and_substantive_requirements_separate():
+    requirements = (
+        EvidenceRequirement(
+            "select", "query", "Identify the depot by code and name.", None
+        ),
+        EvidenceRequirement(
+            "facts", "query", "Read its region, operator and opening date.", None
+        ),
+    )
+    task = replace(_task("task_1"), requirements=requirements)
+    messages = _executor_messages(
+        "Which depot runs this service?", task, EvidenceStore()
+    )
+    ref = _reference(messages)
+    assert [q["description"] for q in ref["task"]["requirements"]] == [
+        q.description for q in requirements
+    ]
+    assert all(q.description not in messages[0].content for q in requirements)
+    assert "identity-only requirement" in messages[0].content
+
+
 def test_executor_reference_preserves_complete_requirement_intent_as_data():
     description = (
         "Récupérer code, name et active. Filtrer si exposé, sinon retenir les "
