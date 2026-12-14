@@ -2,10 +2,25 @@
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository-specific contribution, validation, and release requirements.
 
+## Workflow
+
+- For development tasks that benefit from structured planning, debugging, or
+  verification, start with `using-superpowers` if it is available as a
+  repository-scoped skill. Routine checks, small edits, and read-only questions
+  do not need a full workflow. Do not rely on a global installation.
+- Complete clear, authorized tasks through verification and repair without
+  asking for a second plan approval. Ask when missing information materially
+  affects correctness, scope, access, or an irreversible outcome. Skills do not
+  grant permission to delegate, publish, or change external state.
+- Keep unresolved architecture, product, safety, and final acceptance decisions
+  in the main task. Do not open a new user-visible task for an internal subtask.
+
 ## Commit and Branch Discipline
 
 - Use conventional commit messages (`feat:`, `fix:`, `docs:`, `test:`,
-  `refactor:`).
+  `refactor:`). Do not force-add ignored files.
+- Keep commits, pushes, publication, merges, and other external actions within
+  the user's authorization.
 - Keep pull requests focused; open a new branch per topic (e.g.
   `feature/short-description`).
 
@@ -21,7 +36,8 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository-specific contribution, 
 - Before any implementation, including features, bug fixes, refactoring,
   optimizations, validations, and checks, inspect the existing GeneralManager
   code and call paths to identify where that responsibility is already handled
-  and which layer owns it.
+  and which layer owns it. Keep research focused on the affected surface and
+  consult repository documentation for unfamiliar architecture.
 - Reuse or extend the owning implementation instead of duplicating its work.
   Add a separate check only for a demonstrated gap or a distinct responsibility;
   document the gap and why the existing implementation does not cover it.
@@ -39,10 +55,16 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository-specific contribution, 
   immediately obvious, add concise English comments or docstrings.
 - Run `ruff check`, `ruff format`, and `mypy` before opening a PR. Fix warnings
   instead of silencing them unless absolutely necessary.
-- Keep new dependencies rare and document why they are required.
+- Preserve unrelated work and existing architecture. Keep changes focused,
+  avoid unnecessary dependencies, and document why any new dependency is needed.
+  Do not discard user work, change production data outside the authorized scope,
+  or weaken access protections to bypass a blocker.
 
 ## Testing Expectations
 
+- Start with focused checks. Fix regressions caused by the change and rerun the
+  affected checks. Reuse valid results for unchanged code without skipping
+  required pre-PR or release gates.
 - Add or extend tests in `tests/` for every behavioral change.
 - Run `python -m pytest` locally and ensure the suite passes before requesting
   review.
@@ -76,3 +98,8 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository-specific contribution, 
   work to avoid duplication.
 - Do not modify version numbers manually; semantic-release handles tagging and
   PyPI publishing based on your commit history.
+
+## Handoff
+
+- Report what changed, what was verified, which checks could not run, and any
+  material limitations. Do not claim unverified results.
