@@ -220,7 +220,13 @@ def _validate_response(
             expected="mutation with tasks=[] for a requested write",
         )
     if plan.intent == "clarification" and choices is not None:
-        choices.check_clarification(("source_edition",))
+        if plan.clarification_topic is None:
+            _invalid_response(
+                "Missing clarification topic.",
+                path="$.clarification.requirements",
+                expected="one supported topic",
+            )
+        choices.check_clarification((plan.clarification_topic,))
     return plan, choices
 
 

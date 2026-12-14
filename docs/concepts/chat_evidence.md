@@ -29,6 +29,18 @@ different pages, changed schema results, restored schema freshness, and new
 compatible evidence links do not trigger this rule. This is not a general round
 limit.
 
+A complete search with no visible matches can resolve the lookup itself.
+It leaves the identity needed for a dependent read unknown. The answer should
+describe the search scope without claiming that the entity does not exist or
+that it has zero related records. An error, a partial page or a null response
+cannot establish an empty result.
+
+Large prompts can represent repeated schema descriptions and rectangular
+result rows compactly. Each supported representation must expand to the original
+structure, including ordered rows, source metadata and evidence IDs. A compact
+historical result has the same authority as its original. Synthesis must cite
+the literal eligible IDs from the current answer contract.
+
 ## Exact query fields
 
 A planned query requirement can declare `query_field` with its exact GraphQL
@@ -190,6 +202,16 @@ definitions without asking an already resolved method again. Missing values and
 unresolved business conventions remain unresolved.
 
 
+
+## One group's share of a total
+
+For a percentage of a complete population, supply the selected group's sum
+first and the full ungrouped sum second. Both must come from the same authorized
+query with compatible paths, filters and units. The grouped receipt must
+identify exactly one group whose numeric leaves form a proper subset of the
+total's leaves. The same checks apply to deferred bindings. Matching numeric
+values alone cannot establish membership. A zero denominator leaves the
+percentage undefined.
 
 ## Declaring units and conversion authority
 

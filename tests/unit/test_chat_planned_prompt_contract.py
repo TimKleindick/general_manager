@@ -64,14 +64,14 @@ def role_messages(role):
 @pytest.mark.parametrize(
     "role,expected_digest",
     [
-        ("planner", "fad6ef5e3553472f5aa1117cd1cb47610503e275dd0f8a86a91acc98c6e2b4fe"),
+        ("planner", "9e03848b12ceae5db129748d34d3b3d5e2d6f489e5a723b302d01864f48105a8"),
         (
             "executor",
-            "490cd19063722e4415001a36953bee9cf77cf747a28826c1870e60c88918bc81",
+            "a8e4ef8fd983465a3f7724697303ad43bf57afec8513128a8884c05ab6ae18f5",
         ),
         (
             "synthesis",
-            "18adc2d8f1246671cfd45a6c1cff635070e88b256ab6c58251aa2d4753cceda3",
+            "04d69ef888e103944f10ac6057b28847faec98372a0db69dd7be7f102447a852",
         ),
     ],
 )
