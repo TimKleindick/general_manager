@@ -1,4 +1,4 @@
-"""Selective planning history, backed by immutable native schema origins."""
+"""Selective planned chat history, backed by immutable native schema origins."""
 
 from __future__ import annotations
 

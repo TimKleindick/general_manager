@@ -395,7 +395,7 @@ class ChatConsumer(_ChatConsumerBase):
                 "user_message",
                 {"message": text, "session_key": self.session_key},
             )
-            messages = [Message(role="system", content=build_system_prompt())]
+            messages: list[Message] = []
             turn_state = TurnState.from_settings(get_chat_settings())
             if self.conversation is not None:
                 from general_manager.chat.context import prepare_conversation_messages
@@ -404,6 +404,7 @@ class ChatConsumer(_ChatConsumerBase):
                     self.conversation,
                     None,
                     allow_summarization=False,
+                    include_legacy_prompt=False,
                     scope=self.scope,
                     turn_state=turn_state,
                 )
@@ -714,6 +715,7 @@ class ChatConsumer(_ChatConsumerBase):
                     self.conversation,
                     None,
                     allow_summarization=False,
+                    include_legacy_prompt=False,
                     scope=self.scope,
                 )
             planned_turn = await prepare_planned_turn(
@@ -733,6 +735,11 @@ class ChatConsumer(_ChatConsumerBase):
                         turn_state=turn_state,
                     )
                     history = await self._load_history()
+                else:
+                    messages = [
+                        Message(role="system", content=build_system_prompt()),
+                        *messages,
+                    ]
                 await self._stream_provider_turn(
                     messages, history, tool_retries=0, turn_state=turn_state
                 )
