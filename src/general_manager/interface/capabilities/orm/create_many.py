@@ -185,6 +185,7 @@ class OrmCreateManyCapability(BaseCapability):
             BulkCreateRecordError,
             bulk_create_eligibility,
             create_many_with_bulk_sql,
+            has_history_configuration,
             publish_bulk_created_rows,
         )
 
@@ -269,6 +270,12 @@ class OrmCreateManyCapability(BaseCapability):
                     use_bulk_sql = (
                         bulk_eligibility.eligible
                         and enclosing_create_many_batch() is None
+                        # Preserve the canonical error for an audit comment
+                        # supplied to a model which has nowhere to store it.
+                        and (
+                            not history_comment
+                            or has_history_configuration(interface._model)
+                        )
                     )
                     with transaction.atomic(using=database_alias):
                         transaction.on_commit(
