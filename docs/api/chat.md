@@ -202,6 +202,42 @@ offers the default IDs (`gpt-6.2-sol` and `gpt-6.1-terra`). Calling the helper
 does not authenticate, check deployment availability, or change existing
 profile settings. Any separately configured mutation provider is unchanged.
 
+`sol_terra_responses_profiles(*, provider, trust_group, provider_config=None,
+planner_model="gpt-6.2-sol", downstream_model="gpt-6.1-terra")` accepts
+keyword-only arguments. `provider` is the import path of the compatible
+provider; `trust_group` is the shared application trust label;
+`provider_config` is an optional mapping of shared construction settings.
+The model arguments select the planner and the three downstream roles.
+
+It returns `(profiles, roles)`: profile names and role mappings are `planner`,
+`executor`, `synthesizer` and `fallback`. Each profile contains `provider`,
+`trust_group` and an independent deep copy of `provider_config`; `model` and
+`reasoning_effort` overwrite any shared values. Planner effort is `high` and
+the other efforts are `medium`. Blank or whitespace-only `provider`,
+`trust_group`, `planner_model` or `downstream_model` raises `ValueError`.
+Values must be strings. Deployment availability and provider compatibility are
+not checked by this helper.
+
+::: general_manager.chat.profiles.sol_terra_responses_profiles
+
+::: general_manager.chat.profiles.PlannedProviderProfileConfig
+
+### Source-checkout evaluation profiles
+
+The source-only `python -m experiments.gm_eval` offline commands accept
+`--profile {sol-terra,weak-only,weak-fallback,strong-only}`; the default is
+`sol-terra` (formerly `weak-fallback`). The default selects Sol/high for the
+planner and Terra/medium for executor, synthesizer and fallback. Offline
+providers are scripted; this does not evaluate those models. The `run` command
+rejects `--profile` and uses its reviewed run record instead. The source-only
+`experiments.gm_eval.profiles.make_profile(name="sol-terra", *, weak_model=None,
+strong_model=None, reasoning="medium")` returns an `EvaluationProfile` and
+raises `ValueError` for an invalid profile name or empty model/effort. For
+`sol-terra`, `strong_model` selects the planner and `weak_model` selects the
+other roles; planner effort remains `high`, while `reasoning` sets downstream
+effort. Other profiles retain their previous default models and use `reasoning`
+for all roles. See the [source guide](https://github.com/TimKleindick/general_manager/tree/main/experiments/gm_eval).
+
 ### Optional schema guidance
 
 Planner and synthesis requests can pass their existing response schemas through
@@ -868,6 +904,19 @@ dependencies.
 
 ::: general_manager.chat.planned.models.CALCULATION_OPERATIONS
 
+`QueryFieldBinding(manager: str, field: str, direction: Literal["ASC", "DESC"] | None = None)`
+binds a query requirement to an exact GraphQL manager and direct scalar field;
+both names must be GraphQL identifiers. An optional direction requires the
+first native `orderBy` term to match that field and direction. Construction and
+`from_mapping(value)` raise `ValueError` for invalid names, directions, or
+mapping shapes. `from_mapping` accepts only `manager`, `field` and an optional
+`direction`; `as_mapping()` returns those keys and omits an unspecified direction.
+Only query requirements may set `query_field`; omitting it preserves earlier
+unbound behavior. See [exact query fields](../concepts/chat_evidence.md#exact-query-fields)
+for selection and evidence compatibility rules.
+
+::: general_manager.chat.planned.models.QueryFieldBinding
+
 ::: general_manager.chat.planned.models.EvidenceRequirement
 
 ::: general_manager.chat.planned.models.PlannedTask
@@ -907,6 +956,13 @@ only the operations in `CALCULATION_OPERATIONS` and returns the derived value as
 another immutable evidence record. Add that returned record to an
 `EvidenceStore` explicitly when it should participate in later requirement
 resolution; the calculation helper does not persist it itself.
+
+`EvidenceStore.observe_schema(task_id: str, payload: object) -> bool` records
+the valid manager snapshot as turn-wide freshness and returns `True` when that
+snapshot changes, including restoration after invalidation. It returns `False`
+for invalid metadata or an unchanged snapshot. The `task_id` argument is kept
+for compatibility; freshness is shared across tasks. This observes metadata but
+does not add or link an evidence record. Earlier versions returned `None`.
 
 ::: general_manager.chat.planned.evidence.EvidenceError
 
@@ -1210,13 +1266,37 @@ do not establish causal demand predictions or statistical confidence. These
 instructions do not supply missing coefficients, history, inputs or evidence.
 
 
+### Calculation parameter feedback
+
+For an exposed manager with explicitly documented `CalculationParameter`
+metadata, detail inspection of its native parameter input can return a field
+`description` and `parameter_contract` containing `validator`, `min_value`,
+`max_value`, and `example` when available and representable by the native
+GraphQL scalar. Use the observed input type and overview snapshot as in the
+[recipe](../examples/graphql_queries.md#bind-calculation-series-parameters).
+
+`execute_chat_tool("query", args, context)` and direct manager query tools
+return `{"status": "error", "code": "invalid_query_parameter", "issues": [...]}`
+for matching native coercion errors or documented bounds/validator failures.
+Each issue has `field_path`, `argument_path`, `type`, and `rule` (`input_type`,
+`bounds`, or `validator`); it may include `inspect_type`, `expected`, bounds,
+or an `example`. Rejected values and partial results are not returned as
+evidence. Other failures retain their normal handling; this feedback does not
+change GraphQL authorization. Added in 0.100.0.
+
 ### Snapshot-bound schema inspection (protocol 3)
 
 The public `get_manager_schema` tool, including Python calls through
 `execute_chat_tool`, defaults to `view="overview"`. It returns exact executable
 root argument signatures and defaults, output field signatures, relations and
-`type_manifest`. Inspection protocol 3 includes only direct signature references
-and visible relation manager references in the overview manifest. Transitive input
+`type_manifest`, and, when available, `scalar_filter_types`, a mapping of root names to direct
+scalar filter keys and their exact GraphQL types. It includes built-in Boolean,
+Float, ID, Int, String, Date and DateTime scalar inputs, but not lists, enums,
+nested inputs or other scalar types. Roots without such keys are omitted; the
+whole member is omitted when none are available. This is an additive overview
+field, not a change to the full-helper defaults or inspection version.
+Inspection protocol 3 includes only direct signature and visible relation manager
+references in the overview manifest. Transitive input
 graphs are discovered from each subsequent detail manifest. Responses carry
 `inspection_version=3`, and snapshot preimages bind projection version 3; old
 version-2 snapshot tokens require fresh observation. The manifest reports input/object/enum/scalar definitions,

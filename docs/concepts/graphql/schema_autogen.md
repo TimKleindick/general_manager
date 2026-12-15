@@ -56,8 +56,12 @@ restriction, delegated permission, or unknown permission implementation keeps
 it nullable. This setting does not change read permissions. Ordinary foreign
 keys, group outputs, computed scalar IDs, and request or calculation inputs are
 unchanged. An unreadable record with a required PK returns `null` at a singular
-relation or a mutation field that returns the record directly. A permitted mutation
-can still report `success: true` without exposing an unreadable record.
+relation, a direct field of an output value, or a mutation field that returns
+the record directly. A permitted mutation can still report `success: true`
+without exposing an unreadable record. Virtual composite primary keys are not
+stored scalar fields and remain nullable. See the [setup guide](../../howto/expose_via_graphql.md#require-a-stored-primary-key),
+[recipe](../../examples/graphql_queries.md#inspect-a-required-primary-key), and
+[API contract](../../api/graphql.md#required-primary-key-outputs).
 
 Native properties lose their source field's identity metadata. Declare that
 contract explicitly with `@graph_ql_property(is_identifier=True)`: an `int`,

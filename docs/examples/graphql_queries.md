@@ -719,6 +719,24 @@ query ProjectSummary($id: ID!) {
 
 Use these patterns as a starting point and adapt filters or selections to your domain.
 
+## Inspect a required primary key
+
+After enabling `graphql_non_null_primary_key = True` on the quickstart `Project`
+manager and rebuilding the schema, send this introspection query:
+
+```graphql
+query ProjectKeyType {
+  __type(name: "ProjectType") {
+    fields { name type { kind name ofType { kind name } } }
+  }
+}
+```
+
+Find the `id` field: when the opt-in applies its type has `kind: NON_NULL`
+and `ofType` with `kind: SCALAR` and `name: ID`. If it remains `ID`, inspect
+the primary-key and permission conditions in the [reference](../api/graphql.md#required-primary-key-outputs).
+The introspection response includes other fields as well.
+
 ## Bind calculation series parameters
 
 In an initialized Django application, register this manager with the normal
@@ -735,13 +753,21 @@ from general_manager.manager import GeneralManager, Input, graph_ql_property
 
 
 class ParameterSeries(GeneralManager):
+    chat_exposed = True
+
     edition: int
     end_month: date | None
     factor: int
 
     class Interface(CalculationInterface):
         edition = Input(int, possible_values=(2026, 2027))
-        end_month = CalculationParameter(date)
+        end_month = CalculationParameter(
+            date,
+            description="Last reporting month included in the series.",
+            validator=lambda month: month.day == 1,
+            validator_description="Use the first day of a reporting month.",
+            example=date(2026, 3, 1),
+        )
         factor = CalculationParameter(int, default=1)
 
     @graph_ql_property
@@ -771,5 +797,24 @@ query {
 ```
 
 The result contains one item with `edition: 2026` and `totals: 6`.
+For chat discovery, use the configured request `context`. Choose the parameter
+type from the overview, then inspect it using the same snapshot:
+
+```python
+from general_manager.chat.tools import execute_chat_tool
+
+overview = execute_chat_tool("get_manager_schema", {"manager": "ParameterSeries"}, context)
+parameter_type = overview["root_fields"]["parameterSeriesList"]["arguments"]["parameters"]["type"]
+detail = execute_chat_tool("get_manager_schema", {
+    "manager": "ParameterSeries", "view": "detail",
+    "types": [parameter_type], "snapshot": overview["snapshot"],
+}, context)
+contract = detail["types"][parameter_type]["fields"]["endMonth"]["parameter_contract"]
+assert contract["validator"] == "Use the first day of a reporting month."
+assert contract["example"] == "2026-03-01"
+```
+
+The example shows the scalar format, not a value to substitute for the user's
+request.
 See the [task guide](../howto/expose_via_graphql.md#bind-parameters-to-a-calculation-list)
 and [Python API reference](../api/core.md#calculation-parameters).

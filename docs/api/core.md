@@ -483,7 +483,19 @@ descriptions and synthetic examples are available on the generated GraphQL
 parameter input. A validator description requires a configured validator;
 examples are validated and exposed only if representable by the native scalar.
 See [targeted chat discovery](../howto/expose_via_graphql.md#document-a-parameter-for-targeted-chat-discovery).
-Added in 0.95.0.
+Added in 0.95.0; public metadata arguments were added in 0.100.0.
+
+`description` and `validator_description` are optional nonblank strings of at
+most 512 characters; the latter requires `validator`. `example` must have the
+exact declared Python type (strings are limited to 512 characters). At
+declaration time the normalizer, bounds and validator check it; callback errors
+or invalid metadata raise `InvalidCalculationParameterError`. Use synthetic
+examples and callbacks safe to run at declaration time. GraphQL exposes the
+description on its input field; targeted chat detail exposes a
+`parameter_contract` with available validator text, static bounds and example
+only when representable by the native GraphQL scalar. Metadata is opt-in.
+`has_public_contract` returns whether a description, validator description or
+non-`None` example was supplied.
 
 `CalculationBucket.with_parameters(**parameters)` returns a new lazy bucket;
 it retains filters, exclusions and ordering and merges the supplied values with
