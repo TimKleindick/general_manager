@@ -39,6 +39,13 @@ Task complexity does not route work to different executor models. Explicit
 provider profiles assign the `planner`, `executor`, `synthesizer` and `fallback`
 roles; all mapped profiles must belong to one trust group.
 
+The opt-in Sol/Terra Responses preset assigns Sol with high reasoning to the
+planner and Terra with medium reasoning to executor, synthesizer and fallback.
+It builds configuration only: the application supplies a compatible Responses
+provider, available model IDs and a common trust group. It does not change the
+installed defaults or the separate mutation provider. See the
+[configuration guide](../howto/configure_chat.md#use-the-solterra-responses-preset).
+
 A valid mutation intent leaves this read flow and enters the existing mutation
 continuation. Authentication, mutation allow-listing and configured confirmation
 still apply; read task completion cannot authorize a write.

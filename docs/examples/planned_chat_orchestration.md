@@ -6,6 +6,34 @@ managers are registered and exposed. Replace application-specific manager/field
 names only after observing the actual schema. They do not authenticate an
 anonymous Python caller or reproduce the complete HTTP admission layer.
 
+## Configure Responses role profiles
+
+In Django settings, replace the provider path and deployment aliases with those
+of your Responses-capable integration. Configure authentication as required by
+that provider; this helper does not create or authenticate a client.
+
+```python
+from general_manager.chat.profiles import sol_terra_responses_profiles
+
+profiles, roles = sol_terra_responses_profiles(
+    provider="myproject.chat.ResponsesProvider",
+    trust_group="my-responses-project",
+    provider_config={"timeout_seconds": 60},
+    planner_model="verified-sol-deployment",
+    downstream_model="verified-terra-deployment",
+)
+GENERAL_MANAGER = {
+    "CHAT": {
+        "enabled": True,
+        "provider_profiles": profiles,
+        "planned": {"roles": roles},
+    },
+}
+```
+
+See [provider setup](../howto/configure_chat.md#use-the-solterra-responses-preset)
+and the [preset reference](../api/chat.md#opt-in-to-the-solterra-responses-role-preset).
+
 ## Discover an exposed manager
 
 ```python
@@ -54,6 +82,67 @@ invalidates the snapshot; never substitute a full schema as an implicit recovery
 
 This sequence observes definitions. In the planned scheduler it establishes a
 requirement only when correctly linked to that task's declared scope.
+For integrations managing an `EvidenceStore` directly, the freshness observation
+reports whether the manager snapshot changed:
+
+```python
+from general_manager.chat.planned.evidence import EvidenceStore
+
+store = EvidenceStore()
+assert store.observe_schema("root", overview) is True
+assert store.observe_schema("root", overview) is False
+```
+
+This does not add or link the schema as evidence. The scheduler normally owns
+freshness tracking, including invalidation and restoration.
+
+## Use an overview's scalar filters
+
+For an application whose observed `Part` root advertises `name_Exact` as a
+`String` filter and `name` as an output field:
+
+```python
+root = overview["roots"][0]
+assert overview.get("scalar_filter_types", {}).get(root, {}).get("name_Exact") == "String"
+assert "name" in overview["output_fields"]
+page = execute_chat_tool("query", {
+    "manager": "Part", "root": root,
+    "filters": {"name_Exact": "Bolt"}, "fields": ["name"],
+}, context)
+print(page["data"])
+```
+
+Choose a different advertised root explicitly if the application has several.
+If the key is absent, inspect the relevant input definition before querying;
+lists, enums and nested inputs are not represented in this mapping.
+
+## Bind a planned query to an ordered field
+
+For an exposed `Shipment` manager with a direct scalar `shippedAt` field and
+native ordering on that field, a custom planner can construct the requirement:
+
+```python
+from general_manager.chat.planned.models import EvidenceRequirement, QueryFieldBinding
+
+requirement = EvidenceRequirement(
+    requirement_id="latest_shipment",
+    kind="query",
+    description="Read the latest shipment date",
+    operation=None,
+    query_field=QueryFieldBinding("Shipment", "shippedAt", "DESC"),
+)
+assert requirement.query_field.as_mapping() == {
+    "manager": "Shipment", "field": "shippedAt", "direction": "DESC"
+}
+```
+
+The planner mapping uses that same `query_field` object. An executor's matching
+read selects `shippedAt` and passes `arguments={"orderBy": {"field":
+"shippedAt", "direction": "DESC"}}`; it must still gather and select eligible
+evidence. A limited page alone does not establish full population coverage. If
+the required field is unavailable, report the limitation instead of ordering by
+a proxy. Repeated reads without new evidence or links eventually stop with
+`manager_unresolved`; change the read only when there is a meaningful correction.
 
 ## Query an observed root
 

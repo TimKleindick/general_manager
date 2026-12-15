@@ -131,6 +131,13 @@ request guard is not a production default.
 
 ## 6. Test deterministic orchestration in a source checkout
 
+For the separate structural harness, run the [offline source-checkout
+recipe](../examples/chat_eval_cli.md#run-the-source-checkout-harness-offline).
+Omit `--profile` for the `sol-terra` default, or explicitly select
+`weak-only`, `weak-fallback` or `strong-only` to reproduce a different role
+configuration. These offline scripts do not call a model. The live `run`
+command rejects `--profile` and obtains settings from its reviewed record.
+
 The `planned_orchestration` dataset uses explicit deterministic role pins. It is
 not a network-provider CLI dataset. The relevant source tests run the production
 scheduler with controlled provider/tool IO:

@@ -1,5 +1,20 @@
 # Installed Chat Eval Commands
 
+## Run the source-checkout harness offline
+
+From a repository checkout with development dependencies installed, choose a
+fresh output directory:
+
+```bash
+PYTHONPATH="$PWD/src:$PWD" python -m experiments.gm_eval harness \
+  --case E101 --output /tmp/gm-eval-sol-terra
+```
+
+Omitting `--profile` selects `sol-terra`. This uses scripted providers, not
+live Sol or Terra calls. Use `--profile weak-fallback` to select the previous
+default. The [reference](../api/chat.md#source-checkout-evaluation-profiles)
+describes the choices and live-run boundary.
+
 These commands use packaged datasets through the real production Planned
 scheduler. Ollama remains supported; runs are read-only and carry execution
 contract `chat-evaluation/5`. Historical reports remain readable. Replace

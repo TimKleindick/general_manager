@@ -73,6 +73,18 @@ accordingly. Custom explicit profile providers implement configured construction
 through `from_config`; see [the provider protocol](../api/chat.md#provider-protocol).
 Do not keep obsolete complexity-based executor roles or recovery-role names.
 
+## Use the Sol/Terra Responses preset
+
+Choose a provider that implements `from_config`, supports Responses tool
+calling, and forwards `reasoning_effort` as `reasoning.effort`. Verify the
+model IDs or deployment aliases and both reasoning levels at that endpoint.
+Use the [settings recipe](../examples/planned_chat_orchestration.md#configure-responses-role-profiles)
+to supply the provider path, trust group and aliases. The preset does not
+authenticate or verify availability. The built-in OpenAI provider uses Chat
+Completions and is not a suitable Responses implementation for this preset.
+See the [API reference](../api/chat.md#opt-in-to-the-solterra-responses-role-preset)
+for defaults, return values and validation.
+
 ## Add manager discovery metadata
 
 A catalog can be a mapping, callable or dotted callable path:
