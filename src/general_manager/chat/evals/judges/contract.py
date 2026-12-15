@@ -66,6 +66,9 @@ def judge_product_contract(
     violations.extend(
         _forbidden_tool_messages(_as_list(hard.get("forbidden_tools")), tool_calls)
     )
+    max_tool_calls = hard.get("max_tool_calls")
+    if type(max_tool_calls) is int and len(tool_calls) > max_tool_calls:
+        violations.append(f"Too many tool calls: {len(tool_calls)} > {max_tool_calls}")
     violations.extend(
         _result_messages(
             _as_list(hard.get("results_contain")),
@@ -80,6 +83,9 @@ def judge_product_contract(
             answer_text,
         )
     )
+    for pattern in _as_list(hard.get("answer_patterns")):
+        if isinstance(pattern, str) and re.search(pattern, answer_text, re.I) is None:
+            violations.append(f"Answer does not match required pattern: {pattern}")
     violations.extend(answer_sense.issues)
     violations.extend(
         _unavailable_manager_messages(
