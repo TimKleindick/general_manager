@@ -357,7 +357,10 @@ class ExcelBucket(Bucket[GeneralManagerType]):
             rows = [snapshots[key] for key in self._keys if key in snapshots]
         for group in self._filter_groups:
             matchers = tuple(
-                create_filter_function(lookup, expected) for lookup, expected in group
+                create_filter_function(
+                    lookup if "__" in lookup else f"{lookup}__exact", expected
+                )
+                for lookup, expected in group
             )
             rows = [
                 row
@@ -366,7 +369,10 @@ class ExcelBucket(Bucket[GeneralManagerType]):
             ]
         for group in self._exclude_groups:
             matchers = tuple(
-                create_filter_function(lookup, expected) for lookup, expected in group
+                create_filter_function(
+                    lookup if "__" in lookup else f"{lookup}__exact", expected
+                )
+                for lookup, expected in group
             )
             rows = [
                 row

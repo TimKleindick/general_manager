@@ -351,9 +351,11 @@ dependencies coerce JSON scalars, ISO dates/datetimes, booleans,
 runtime value being compared. Range operators use the runtime value's ordering
 after coercion. String lookup operators (`contains`, `startswith`, `endswith`,
 and `regex`) compare against `str(runtime_value)`. Supported lookup suffixes are
-`gt`, `gte`, `lt`, `lte`, `in`, `contains`, `startswith`, `endswith`, and
+`gt`, `gte`, `lt`, `lte`, `in`, `contains`, `icontains`, `startswith`, `endswith`, and
 `regex`; any other suffix is treated as part of the nested attribute path and
 uses equality matching. Missing attributes resolve to `None`.
+The `icontains` lookup compares two strings using Unicode case folding. A bare
+field name always means equality, even if its name matches an operator.
 
 Filter dependencies invalidate when either the old or new value matches because
 the changed object may enter or leave the cached result. Exclude dependencies
