@@ -30,6 +30,7 @@ from general_manager.interface.capabilities.orm_utils.field_descriptors import (
     FieldDescriptor,
     _iter_reverse_relations,
     build_field_descriptors,
+    resolve_related_model,
 )
 from general_manager.interface.capabilities.orm_utils.payload_normalizer import (
     PayloadNormalizer,
@@ -503,12 +504,13 @@ class OrmReadCapability(BaseCapability):
             )
             if descriptor is not None:
                 return descriptor.metadata["type"]
-        if (
-            field.is_relation
-            and field.related_model
-            and hasattr(field.related_model, "_general_manager_class")
-        ):
-            return cast(type[object], field.related_model._general_manager_class)
+        if field.is_relation:
+            # A dynamically registered FK can still carry a lazy model label.
+            related = field.related_model
+            if isinstance(related, str):
+                related = resolve_related_model(interface_cls._model, related)
+            if related is not None and hasattr(related, "_general_manager_class"):
+                return cast(type[object], related._general_manager_class)
         return type(field)
 
 

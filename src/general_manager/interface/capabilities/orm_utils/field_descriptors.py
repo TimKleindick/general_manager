@@ -181,6 +181,30 @@ def _to_snake_case(name: str) -> str:
     return snake.lower()
 
 
+def resolve_related_model(
+    model: type[models.Model], related_model: object
+) -> type[models.Model] | None:
+    """Resolve class, self, local and qualified references for one ORM relation."""
+    if related_model == "self":
+        return model
+    if isinstance(related_model, str):
+        app_label: str | None
+        if "." in related_model:
+            app_label, model_name = related_model.split(".", 1)
+        else:
+            app_label = getattr(getattr(model, "_meta", None), "app_label", None)
+            model_name = related_model
+        if not app_label:
+            return None
+        try:
+            related_model = apps.get_model(app_label, model_name)
+        except (LookupError, ValueError):
+            return None
+    if isinstance(related_model, type) and issubclass(related_model, models.Model):
+        return related_model
+    return None
+
+
 def build_field_descriptors(
     interface_cls: type["OrmInterfaceBase[models.Model]"],
     resolve_many: ResolveMany | None = None,
@@ -324,7 +348,7 @@ class _FieldDescriptorBuilder:
         for field in _iter_foreign_key_fields(self.model):
             if isinstance(field, GenericForeignKey):
                 continue
-            related_model = self._resolve_related_model(field.related_model)
+            related_model = resolve_related_model(self.model, field.related_model)
             if related_model is None:
                 continue
             general_manager_class = getattr(
@@ -385,8 +409,8 @@ class _FieldDescriptorBuilder:
     def _add_reverse_one_to_one_relations(self) -> None:
         """Register snake_case aliases for reverse one-to-one relation accessors."""
         for relation in _iter_reverse_one_to_one_relations(self.model):
-            related_model = self._resolve_related_model(
-                getattr(relation, "related_model", None)
+            related_model = resolve_related_model(
+                self.model, getattr(relation, "related_model", None)
             )
             if related_model is None:
                 continue
@@ -508,8 +532,8 @@ class _FieldDescriptorBuilder:
             DuplicateFieldNameError: If every generated descriptor name
                 candidate already exists.
         """
-        related_model = self._resolve_related_model(
-            getattr(field, "related_model", None)
+        related_model = resolve_related_model(
+            self.model, getattr(field, "related_model", None)
         )
         if related_model is None or isinstance(field, GenericForeignKey):
             return
@@ -663,55 +687,6 @@ class _FieldDescriptorBuilder:
             metadata=metadata,
             accessor=accessor,
         )
-
-    def _resolve_related_model(
-        self,
-        related_model: object,
-    ) -> type[models.Model] | None:
-        """
-        Resolve a related-model reference that may use the string "self" to refer to the builder's model.
-
-        Parameters:
-            related_model: Either the string "self", an app-qualified or
-                current-app model name, a Django model class, or `None`.
-
-        Returns:
-            Optional[type[models.Model]]: The resolved Django model class, or `None` if `related_model` is `None`.
-        """
-        if related_model == "self":
-            return self.model
-        if isinstance(related_model, str):
-            resolved_model = self._resolve_string_related_model(related_model)
-            if resolved_model is not None:
-                return resolved_model
-        if isinstance(related_model, type) and issubclass(related_model, models.Model):
-            return related_model
-        if related_model is not None:
-            return None
-        return None
-
-    def _resolve_string_related_model(
-        self,
-        related_model: str,
-    ) -> type[models.Model] | None:
-        app_label: str | None
-        if "." in related_model:
-            app_label, model_name = related_model.split(".", 1)
-        else:
-            meta = getattr(self.model, "_meta", None)
-            app_label = getattr(meta, "app_label", None)
-            model_name = related_model
-        if not app_label:
-            return None
-        try:
-            resolved_model = apps.get_model(app_label, model_name)
-        except (LookupError, ValueError):
-            return None
-        if isinstance(resolved_model, type) and issubclass(
-            resolved_model, models.Model
-        ):
-            return resolved_model
-        return None
 
 
 def _collect_custom_fields(
