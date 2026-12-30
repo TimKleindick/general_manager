@@ -115,7 +115,9 @@ python manage.py chat_cleanup
 ```
 
 Schedule it with the application's normal job runner; GeneralManager does not
-schedule it automatically. `ttl_hours` controls the stale-conversation threshold.
+schedule it automatically. Once a conversation has been idle for longer than
+`ttl_hours`, a new turn starts a fresh conversation, even before the next
+cleanup. The cleanup job deletes expired records.
 Review application retention requirements and backups before changing that setting.
 
 ## Roll out or roll back

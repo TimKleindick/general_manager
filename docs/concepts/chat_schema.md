@@ -62,6 +62,13 @@ manager's own overview and snapshot before fetching its definitions. Knowing
 one manager's relation does not authorize the target's detail view. Union,
 interface and fragment support is not implied.
 
+Only managers with an enumerable list root belong in the discovery catalog.
+When upgrading, move guidance for a calculation with unbounded required inputs
+to the exposed manager that returns it, or supply an authorized custom list root.
+A type reachable only through visible output fields, including nested objects,
+can still be inspected by name and has an empty list of roots. It cannot be
+queried as an independent population.
+
 `view="full"` explicitly requests the supported full contract. Invalid names,
 empty detail selectors, hidden definitions and stale snapshots reject atomically;
 there is no partial selector success or automatic full fallback. Public enum,

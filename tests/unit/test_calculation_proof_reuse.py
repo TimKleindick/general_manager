@@ -297,3 +297,44 @@ def test_difference_between_verified_shares_retains_both_sources(
         "B",
         "A",
     ]
+
+
+def test_rebased_percentage_cannot_be_subtracted_as_an_original_share() -> None:
+    store = EvidenceStore()
+    source(store, "q")
+    subtotal(store, "whole")
+
+    def derive(key, op, *inputs):
+        binding = CalculationBinding(tuple(dict.fromkeys(inputs)), None)
+        item = calculate_evidence(
+            key,
+            "t",
+            op,
+            [CalculationOperand(n, ("value",)) for n in inputs],
+            store,
+            binding=binding,
+        )
+        store.add(
+            item, requirement=EvidenceRequirement(key, "calculation", key, op, binding)
+        )
+        return item.payload()
+
+    for team in ("A", "B"):
+        subtotal(store, team, team)
+        derive("share-" + team, "percentage", team, "whole")
+    rebased = derive("new", "percentage", "share-A", "share-A")
+    assert rebased["value"] == 100
+    assert "percentage_sources" not in rebased["scope"]
+    with pytest.raises(CalculationError):
+        derive("false-gap", "difference", "new", "share-B")
+    for op in ("average", "maximum", "sum"):
+        carried = derive(op, op, "share-B")
+        assert carried["value"] == 75
+        assert "percentage_sources" not in carried["scope"]
+        with pytest.raises(CalculationError):
+            derive("false-indirect-gap", "difference", "new", op)
+    direct = derive("true-gap", "difference", "share-A", "share-B")
+    assert direct["value"] == -50
+    assert direct["scope"]["unit"] == "percentage points"
+    relative = derive("relative", "ratio", "true-gap", "true-gap")
+    assert "share_difference_sources" not in relative["scope"]

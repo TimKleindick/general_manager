@@ -55,7 +55,7 @@ GENERAL_MANAGER = {
 | `system_prompt` | `""` | Project-specific instructions appended to the built-in system prompt. |
 | `max_recent_messages` | `20` | Recent persisted messages retained verbatim when conversation context is built. |
 | `summarize_after` | `10` | Message count after which older history may be summarized by the provider. |
-| `ttl_hours` | `24` | Retention threshold used by `python manage.py chat_cleanup`. Cleanup is not scheduled automatically. |
+| `ttl_hours` | `24` | Inactivity threshold for conversation reuse and `python manage.py chat_cleanup`. Schedule cleanup separately. |
 
 ### Rate limits
 

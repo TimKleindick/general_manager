@@ -839,6 +839,46 @@ _MISSING_RELATED = object()
 _MANY_RELATION_PREFETCH_CHUNK_SIZE = 1000
 
 
+def _relation_manager_key(
+    manager_type: type[object], raw_id: object, database_alias: object
+) -> Hashable:
+    return cast(Hashable, (manager_type, raw_id, database_alias))
+
+
+def is_uncached_orm_reference(interface: object, relation: str) -> bool:
+    """Check that the generated accessor could not reuse an existing manager."""
+    from general_manager.cache.run_context import current_calculation_run_context
+    from general_manager.interface.orm_interface import OrmInterfaceBase
+
+    context = current_calculation_run_context()
+    if context is None:
+        return True
+    if not isinstance(interface, OrmInterfaceBase):
+        return False
+    row = interface._instance
+    try:
+        field = row._meta.get_field(relation)
+    except FieldDoesNotExist:
+        return False
+    if (
+        not isinstance(field, models.ForeignKey)
+        or not field.target_field.primary_key
+        or field.is_cached(row)
+        or field.attname not in vars(row)
+    ):
+        return False
+    manager_type = getattr(field.related_model, "_general_manager_class", None)
+    if manager_type is None:
+        return False
+    # Match raw_id_manager. A sibling may have already materialized the
+    # target and installed a stricter per-instance permission.
+    key = _relation_manager_key(manager_type, vars(row)[field.attname], row._state.db)
+    try:
+        return context.get_orm_relation_manager(key) is None
+    except TypeError:
+        return False
+
+
 def _general_manager_accessor(
     field_name: str,
     manager_class: type[object],
@@ -885,9 +925,9 @@ def _general_manager_accessor(
         if context is None:
             return build_manager(raw_id, search_date)
 
-        cache_key = (manager_type, raw_id, database_alias)
+        cache_key = _relation_manager_key(manager_type, raw_id, database_alias)
         try:
-            cached = context.get_orm_relation_manager(cast(Hashable, cache_key))
+            cached = context.get_orm_relation_manager(cache_key)
         except TypeError:
             return build_manager(raw_id, search_date)
         if isinstance(cached, manager_type):
@@ -901,7 +941,7 @@ def _general_manager_accessor(
             return cached
 
         manager = build_manager(raw_id, search_date)
-        context.set_orm_relation_manager(cast(Hashable, cache_key), manager)
+        context.set_orm_relation_manager(cache_key, manager)
         return manager
 
     def getter(self: OrmInterfaceInstance) -> object:

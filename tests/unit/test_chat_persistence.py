@@ -288,6 +288,30 @@ class ChatPersistenceTests(TestCase):
         assert authenticated.user == user
         assert authenticated.session_key is None
 
+    @override_settings(GENERAL_MANAGER={"CHAT": {"ttl_hours": 2}})
+    def test_idle_conversations_are_not_reused_before_scheduled_cleanup(self) -> None:
+        user = get_user_model().objects.create_user(username="idle-user")
+        for actor, key in ((user, None), (None, "anon"), (None, "s" * 100)):
+            with self.subTest(actor=actor, key=key):
+                original = ChatConversation.for_actor(user=actor, session_key=key)
+                append_chat_message(original, role="user", content="Earlier topic")
+                now = timezone.now()
+                ChatConversation.objects.filter(pk=original.pk).update(
+                    updated_at=now - timedelta(hours=2)
+                )
+                with patch("django.utils.timezone.now", return_value=now):
+                    assert (
+                        ChatConversation.for_actor(user=actor, session_key=key)
+                        == original
+                    )
+                with patch(
+                    "django.utils.timezone.now", return_value=now + timedelta(seconds=1)
+                ):
+                    current = ChatConversation.for_actor(user=actor, session_key=key)
+                    assert current.pk != original.pk
+                    assert not build_conversation_context(current)
+                    assert ChatConversation.objects.filter(pk=original.pk).exists()
+
     def test_append_chat_message_persists_tool_metadata(self) -> None:
         conversation = ChatConversation.for_actor(user=None, session_key="anon-3")
 

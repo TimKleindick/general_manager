@@ -311,7 +311,9 @@ A corrected query may have its own total. Each numerator must match exactly
 one total from its source query. Subtracting two verified shares of the same
 total yields percentage points. The resulting scope retains both numerator
 receipts and their common denominator. Separate totals with the same numeric
-value cannot establish that relationship.
+value cannot establish that relationship. A further calculation keeps its
+operand references but does not inherit proof of the original fraction or
+of the original percentage-point comparison.
 
 ## Declaring units and conversion authority
 

@@ -694,24 +694,31 @@ class TestAuthorizedContributors(GeneralManagerTransactionTestCase):
         parents = [self.parent(f"item {i}") for i in range(5)]
         expected = {str(self.child(item).pk): str(item.id) for item in parents}
         schema = graphene.Schema(query=GraphQL._query_class)
-        with (
-            patch.object(self.Child.Permission, "__read__", ["public"]),
-            CaptureQueriesContext(connection) as queries,
-        ):
-            result = schema.execute(
-                "{ contributorChildList { items { id parentId } pageInfo { totalCount } } }",
-                context_value=self.info.context,
-            )
-        assert result.errors is None, result.errors
-        rows = result.data["contributorChildList"]["items"]
-        assert {row["id"]: row["parentId"] for row in rows} == expected
-        assert len(queries) == 1
+        from contextlib import nullcontext
+
+        for active in (False, True):
+            with (
+                self.subTest(calculation_run=active),
+                CalculationRunContext() if active else nullcontext(),
+                patch.object(self.Child.Permission, "__read__", ["public"]),
+                CaptureQueriesContext(connection) as queries,
+            ):
+                result = schema.execute(
+                    "{ contributorChildList { items { id parentId } pageInfo { totalCount } } }",
+                    context_value=self.info.context,
+                )
+                assert result.errors is None, result.errors
+                rows = result.data["contributorChildList"]["items"]
+                assert {row["id"]: row["parentId"] for row in rows} == expected
+                assert len(queries) == 1
 
     def test_public_reference_checks_existing_target_instance_override(self) -> None:
         class Denied(OverrideManagerPermission):
             __read__: ClassVar[list[str]] = ["denyAll"]
 
-        child = self.Child(id=self.child(self.parent("private")).pk)
+        parent = self.parent("private")
+        child = self.Child(id=self.child(parent).pk)
+        sibling = self.Child(id=self.child(parent).pk)
         resolve = create_normal_resolver("parent_id")
         with (
             CalculationRunContext(),
@@ -719,6 +726,9 @@ class TestAuthorizedContributors(GeneralManagerTransactionTestCase):
         ):
             child.parent.Permission = Denied
             assert resolve(child, self.info) is None
+            # A different row reuses the same target from the request cache.
+            assert "parent" not in sibling._attribute_value_cache
+            assert resolve(sibling, self.info) is None
 
     def test_selected_native_reference_requires_readable_row_and_identity(self):
         allowed = self.parent("visible", allow_secret=True)

@@ -53,7 +53,9 @@ A manager whose record outputs always have a persisted primary key can set
 `graphql_non_null_primary_key = True` on the manager class. The generated
 record type then exposes the stored scalar PK as `ID!`. An extra field read
 restriction, delegated permission, or unknown permission implementation keeps
-it nullable. This setting does not change read permissions. Ordinary foreign
+it nullable. A foreign key that is itself the primary key also stays nullable
+because access to the related record may be restricted. This setting does not
+change read permissions. Ordinary foreign
 keys, group outputs, computed scalar IDs, and request or calculation inputs are
 unchanged. An unreadable record with a required PK returns `null` at a singular
 relation or a mutation field that returns the record directly. A permitted mutation

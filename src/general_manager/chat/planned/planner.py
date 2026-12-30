@@ -365,6 +365,25 @@ def _system_instructions(
     return tuple(instructions)
 
 
+def _selection_instruction(*, clarify: bool, followup: bool) -> str:
+    selection = SELECTION_INSTRUCTION
+    if clarify:
+        selection += (
+            " A matching ask_before_read option asks for clarification before any data access. "
+            "Select it for that unresolved distinction when there is no prior question "
+            "and the user has not supplied the missing criterion."
+        )
+    if followup:
+        selection += (
+            " A follow-up can explicitly select a different criterion or narrow "
+            "a group to one member. Use changed_scope with the latest user index "
+            "when that turn resolves the choice for the changed scope. Otherwise "
+            "preserve a still applicable explicit answer at its source index. "
+            "Never infer an answer to a pending question."
+        )
+    return selection
+
+
 def _request_messages(
     user_text: str,
     messages: list[Message],
@@ -432,22 +451,12 @@ def _request_messages(
             key: list(dict.fromkeys(step.manager for step in opt.steps))
             for key, opt in read_options.items()
         }
-        selection = SELECTION_INSTRUCTION
-        if any(option.ask_language for option in read_options.values()):
-            selection += (
-                " A matching ask_before_read option asks for clarification before any data access. "
-                "Select it for that unresolved distinction when there is no prior question "
-                "and the user has not supplied the missing criterion."
-            )
-        if questions:
-            selection += (
-                " A follow-up can explicitly select a different criterion or narrow "
-                "a group to one member. Use changed_scope with the latest user index "
-                "when that turn resolves the choice for the changed scope. Otherwise "
-                "preserve a still applicable explicit answer at its source index. "
-                "Never infer an answer to a pending question."
-            )
-        instructions: tuple[str, ...] = (selection,)
+        instructions: tuple[str, ...] = (
+            _selection_instruction(
+                clarify=any(option.ask_language for option in read_options.values()),
+                followup=bool(questions),
+            ),
+        )
     else:
         instructions = _system_instructions(
             choices=bool(questions),
@@ -557,6 +566,7 @@ async def plan_request(
     attempts = (("planner", False), ("planner", True), ("fallback", False))
     total_usage = TokenUsage()
     attempt_usages: list[TokenUsage] = []
+    declined_menu = False
     provider_failures = 0
     deadline_failures = 0
     rejection: dict[str, object] | None = None
@@ -657,7 +667,18 @@ async def plan_request(
             if offered:
                 decision = _parse_object(result.text)
                 key = decision.get("read")
-                if result.tool_calls or not isinstance(key, str) or key not in offered:
+                if result.tool_calls or not isinstance(key, str):
+                    continue
+                if key == "other":
+                    # A valid opt-out is a completed routing step, not a bad plan.
+                    fields = selection_schema(offered, choice_messages)["properties"]
+                    declined_menu = decision.keys() == fields.keys() and all(
+                        decision[name] in spec["enum"]
+                        and (spec["type"] != "integer" or type(decision[name]) is int)
+                        for name, spec in fields.items()
+                    )
+                    continue
+                if key not in offered:
                     continue
                 selected = offered[key]
                 plan = selected.plan()
@@ -718,7 +739,7 @@ async def plan_request(
                 choice_context=choices,
                 read_option=selected,
             )
-    if provider_failures + deadline_failures == len(attempts):
+    if provider_failures + deadline_failures == len(attempts) - int(declined_menu):
         failure = (
             _DeadlinePlanningError if deadline_failures else _ProviderPlanningError
         )

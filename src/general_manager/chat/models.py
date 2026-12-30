@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any, ClassVar, cast
 
@@ -26,6 +26,10 @@ class InvalidSummaryWatermarkError(ValueError):
 
     def __init__(self) -> None:
         super().__init__("Summary watermark must belong to its conversation.")
+
+
+def _conversation_cutoff() -> datetime:
+    return timezone.now() - timedelta(hours=int(get_chat_settings()["ttl_hours"]))
 
 
 class ChatConversation(models.Model):
@@ -59,13 +63,19 @@ class ChatConversation(models.Model):
             models.Index(fields=["updated_at"]),
         ]
 
+    def is_expired(self) -> bool:
+        """A socket may outlive the conversation it opened."""
+        return bool(self.updated_at < _conversation_cutoff())
+
     @classmethod
     def for_actor(cls, *, user: Any, session_key: str | None) -> ChatConversation:
         """Return the active conversation for the actor, creating one if needed."""
+        # Do not let a new message refresh a stale row between cleanup jobs.
+        active = cls.objects.filter(updated_at__gte=_conversation_cutoff())
         is_authenticated = bool(getattr(user, "is_authenticated", False))
         if is_authenticated and getattr(user, "pk", None) is not None:
             conversation = (
-                cls.objects.filter(user=user).order_by("-updated_at", "-id").first()
+                active.filter(user=user).order_by("-updated_at", "-id").first()
             )
             if conversation is not None:
                 return conversation
@@ -80,7 +90,7 @@ class ChatConversation(models.Model):
         )
         if normalized_session_key != session_key:
             legacy_conversation = (
-                cls.objects.filter(user__isnull=True, session_key=session_key)
+                active.filter(user__isnull=True, session_key=session_key)
                 .order_by("-updated_at", "-id")
                 .first()
             )
@@ -89,7 +99,7 @@ class ChatConversation(models.Model):
                 legacy_conversation.save(update_fields=["session_key"])
                 return legacy_conversation
         conversation = (
-            cls.objects.filter(user__isnull=True, session_key=normalized_session_key)
+            active.filter(user__isnull=True, session_key=normalized_session_key)
             .order_by("-updated_at", "-id")
             .first()
         )

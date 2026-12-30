@@ -349,8 +349,11 @@ do not add query fields or select records.
 Use `percentage_change_paths` for the subset of those fields that express
 signed relative changes. The same rounding and citation checks apply.
 For example, a cited change of −8 percent can support either “−8 %” or
-“8 % unter dem Vorjahreswert”. A directional comparison needs a cited
-change field. A utilization level, a user-supplied threshold, or an
+“8 % unter dem Vorjahreswert”. Phrases like “sank um 8 %” also indicate
+a decrease. A directional comparison or an explicit change label such
+as “Veränderung” needs a cited change field. A transition such as
+“von 72 % auf 65 %” needs evidence for both observed levels. A utilization
+level on its own, a user-supplied threshold, or an
 uncited value cannot provide that evidence. An unsigned value without
 direction still represents a positive number. Do not combine a minus
 sign with a second indication of a decrease.

@@ -23,6 +23,7 @@ from general_manager.cache.dependency_index import (
     invalidate_and_remove_cache_keys,
     invalidate_request_query_dependencies,
     invalidate_manager_cache,
+    invalidate_manager_cache_for_value_change,
     invalidate_manager_cache_for_value_changes,
     capture_old_values,
     generic_cache_invalidation,
@@ -1238,6 +1239,36 @@ class MissingAttrManager:
 
 
 class GenericCacheInvalidationTests(TestCase):
+    def test_operator_named_field_is_a_literal_in_both_indexes(self) -> None:
+        for legacy in (False, True):
+            for action in ("filter", "exclude"):
+                with self.subTest(legacy=legacy, action=action):
+                    cache.clear()
+                    for name, value in (("hit", "Alpha"), ("other", "Theta")):
+                        record_dependencies(
+                            name,
+                            [
+                                (
+                                    "Product",
+                                    action,
+                                    serialize_dependency_identifier(
+                                        {"icontains": value, "active": True}
+                                    ),
+                                )
+                            ],
+                        )
+                        cache.set(name, 1, None)
+                    if legacy:
+                        set_full_index(get_full_index())
+                    result = invalidate_manager_cache_for_value_change(
+                        "Product",
+                        {"icontains": "Alpha", "active": True},
+                        {"icontains": "Gamma", "active": True},
+                    )
+                    assert "hit" in result
+                    assert cache.get("hit") is None
+                    assert cache.get("other") == 1
+
     def setUp(self) -> None:
         cache.clear()
         # Seed the legacy key so patched full-index reads use the legacy path.
