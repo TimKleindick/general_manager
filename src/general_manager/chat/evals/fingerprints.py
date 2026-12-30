@@ -67,6 +67,7 @@ def build_native_prompt_contract() -> dict[str, Any]:
             for deferred, pending_schemas in product((False, True), repeat=2)
         ),
         "synthesis": synthesis._SYNTHESIS_INSTRUCTION,
+        "synthesis_format_repair": synthesis._FORMAT_REPAIR,
         "schema_transport": {
             schema_projection.VERSION: schema_projection.INSTRUCTION,
             schema_projection.REFERENCE_VERSION: schema_projection.REFERENCE_INSTRUCTION,

@@ -257,7 +257,9 @@ def test_shared_ancestry_does_not_multiply_scope_metadata():
         previous = record
 
 
-def _nested_fixture(partial=False, unit="EUR"):
+def _nested_fixture(
+    partial: bool = False, unit: str = "EUR"
+) -> tuple[EvidenceStore, CalculationBinding]:
     rows = [
         {"location": "N", "periods": [{"value": "1.25", "unit": "EUR"}]},
         {
@@ -411,7 +413,9 @@ def test_group_batch_can_reduce_complete_child_lists():
     assert values == [10, 20]
 
 
-def _monthly_child_fixture(*, missing=False, other_unit=False):
+def _monthly_child_fixture(
+    *, missing: bool = False, other_unit: bool = False
+) -> tuple[EvidenceStore, CalculationBinding]:
     rows = [
         {
             "location": "N",

@@ -55,6 +55,7 @@ def _record_rounds(monkeypatch, responses):
     calls = []
 
     async def complete(provider, messages, tools, timeout, **_kwargs):
+        await _kwargs["before_dispatch"]()
         calls.append((provider.role, deepcopy(messages), tools, timeout))
         response = next(pending)
         return ProviderRoundResult(

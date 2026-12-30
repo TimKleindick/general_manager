@@ -2,10 +2,12 @@
 
 import asyncio
 from dataclasses import replace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
+from general_manager.chat.planned.models import ValidatedPlan
 from general_manager.chat.planned.validation import validate_plan, PlanValidationError
 from general_manager.chat.planned.scheduler import (
     PreparedPlannedTurn,
@@ -13,13 +15,14 @@ from general_manager.chat.planned.scheduler import (
     iter_planned_read_events,
 )
 from general_manager.chat.planned.choice_context import (
+    ChoiceContext,
     clarification_metadata,
     ChoiceValidationError,
 )
 from tests.unit.test_chat_planned_scheduler import _settings
 
 
-def _plan(topic, language="de"):
+def _plan(topic: str | None, language: str = "de") -> ValidatedPlan:
     return validate_plan(
         {
             "intent": "clarification",
@@ -29,7 +32,9 @@ def _plan(topic, language="de"):
     )
 
 
-async def _run(plan, choices=None):
+async def _run(
+    plan: ValidatedPlan, choices: ChoiceContext | None = None
+) -> list[dict[str, Any]]:
     execute = Mock(side_effect=AssertionError("unexpected tool"))
     prepared = PreparedPlannedTurn.for_plan(
         plan,
@@ -60,7 +65,9 @@ async def _run(plan, choices=None):
         ("threshold_period", "fr", ("année", "au moins un mois")),
     ],
 )
-def test_closed_question_has_no_facts_or_tool_reads(topic, language, words):
+def test_closed_question_has_no_facts_or_tool_reads(
+    topic: str, language: str, words: tuple[str, str]
+) -> None:
     events = asyncio.run(_run(_plan(topic, language)))
     assert [e["type"] for e in events] == ["text_chunk", "done"]
     text = events[0]["content"]
@@ -70,12 +77,12 @@ def test_closed_question_has_no_facts_or_tool_reads(topic, language, words):
 
 
 @pytest.mark.parametrize("topic", ["criterion", "record_selector", "foreign", None])
-def test_unrelated_topics_still_require_an_evidence_plan(topic):
+def test_unrelated_topics_still_require_an_evidence_plan(topic: str | None) -> None:
     with pytest.raises(PlanValidationError):
         _plan(topic)
 
 
-def test_runtime_rechecks_exact_topic_and_rejects_forged_selector():
+def test_runtime_rechecks_exact_topic_and_rejects_forged_selector() -> None:
     choices = Mock()
     choices.check_clarification.side_effect = ChoiceValidationError("answered")
     plan = _plan("threshold_period")
@@ -85,7 +92,9 @@ def test_runtime_rechecks_exact_topic_and_rejects_forged_selector():
     assert asyncio.run(_run(invalid))[-1]["type"] == "error"
 
 
-def test_contextual_planner_checks_threshold_topic_not_source_edition(monkeypatch):
+def test_contextual_planner_checks_threshold_topic_not_source_edition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import json
 
     from general_manager.chat.planned import planner
@@ -110,4 +119,39 @@ def test_contextual_planner_checks_threshold_topic_not_source_edition(monkeypatc
             True,
             [],
             "Update all limits",
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"tasks": [{"task_id": "read"}]},
+        {"clarification": {"language": "it", "requirements": ["source_edition"]}},
+        {"clarification": {"language": "en", "requirements": []}},
+        {
+            "clarification": {
+                "language": "en",
+                "requirements": ["threshold_period", "source_edition"],
+            }
+        },
+        {
+            "clarification": {
+                "language": "de",
+                "requirements": ["source_edition"],
+                "answer": "42",
+            }
+        },
+    ],
+)
+def test_taskless_plan_accepts_only_one_closed_question(
+    change: dict[str, object],
+) -> None:
+    with pytest.raises(PlanValidationError):
+        validate_plan(
+            {
+                "intent": "clarification",
+                "tasks": [],
+                "clarification": {"language": "en", "requirements": ["source_edition"]},
+                **change,
+            }
         )

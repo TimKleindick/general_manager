@@ -71,7 +71,7 @@ def test_cancelled_case_retains_native_provider_and_partial_scheduler_trace(
 
     monkeypatch.setattr(scheduler, "prepare_planned_turn", prepare)
     monkeypatch.setattr(scheduler, "SchedulerCallbacks", lambda: callbacks)
-    monkeypatch.setattr(context, "prepare_conversation_messages", messages)
+    monkeypatch.setattr(context, "prepare_planned_conversation_messages", messages)
     monkeypatch.setattr(rate_limits, "enforce_chat_rate_limit", lambda *_: None)
     monkeypatch.setattr(models, "append_chat_message", lambda *_, **__: None)
     monkeypatch.setattr(ChatConsumer, "_planned_catalog_summary", lambda *_: {})

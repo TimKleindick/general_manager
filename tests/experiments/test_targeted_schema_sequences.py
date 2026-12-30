@@ -42,8 +42,13 @@ def test_complete_selective_sequences_execute_across_three_real_interfaces(
         # Explicit full is only an offline size comparator. Overflow is measured,
         # never submitted to a provider and never a production guard exception.
         names = [item["name"] for item in sequence["tools"]]
-        assert names[0] == "search_managers" and names[-1] == "query"
-        assert names.count("get_manager_schema") == (3 if sequence["selective"] else 1)
+        # A declared current overview is read by the scheduler before the
+        # first scripted discovery round. It must remain visible in the trace.
+        assert names[:2] == ["get_manager_schema", "search_managers"]
+        assert sequence["tools"][0]["args"]["view"] == "overview"
+        assert names[2:] == ["get_manager_schema"] * (
+            3 if sequence["selective"] else 1
+        ) + ["query"]
         assert any(
             path.endswith("/chat/schema_inspection.py")
             for path in sequence["source_hashes"]

@@ -1,0 +1,219 @@
+"""Verify numerical support for displayed percentages on explicitly configured sources."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping, Sequence
+from decimal import Decimal
+import re
+
+from general_manager.chat.planned.catalog import ManagerCatalog
+from general_manager.chat.planned.evidence import EvidenceRecord
+
+
+class UnsupportedPercentage(ValueError):
+    """A displayed percentage has no witness in the cited evidence."""
+
+
+_PERCENT = re.compile(
+    r"(?<![\d.,])([+\-\u2212]?\d{1,15}(?:[.,]\d{1,12})?)"
+    r"(?:\*{1,2}|__)?\s*[-\u2010\u2011]?(?:%|Prozent\b|percent\b)",
+    re.IGNORECASE,
+)
+_BOUND = re.compile(
+    r"(?:[<>]=?|[≤≥]|\b(?:ab|über|unter|mehr als|weniger als|mindestens|höchstens|"
+    r"Schwelle(?: von)?|Grenze(?: von)?|over|above|below|under|at least|at most|"
+    r"more than|less than|threshold(?: of)?))\s*[*_]*$",
+    re.IGNORECASE,
+)
+
+
+_BOUND_AFTER = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:[-\u2010\u2011]?\s*"
+    r"(?:Schwelle|Grenze|Marke|threshold|limit)|oder (?:weniger|mehr|höher|darüber|darunter)|"
+    r"or (?:more|less|higher|above|below))\b",
+    re.IGNORECASE,
+)
+
+
+_CHANGE_WORDS = re.compile(
+    r"^(?:\*{1,2}|__)?\s+(?:"
+    r"(?P<lower>darunter|weniger|niedriger|geringer|less|lower)|"
+    r"(?P<higher>darüber|mehr|höher|more|higher)|"
+    r"(?P<relation>unter(?:halb)?|über|oberhalb|below|above)\s+(?:der|dem|den|des|dieser|diesem|"
+    r"ihrem|seinem|vorjahr|vorjahreswert|plan|budget|the|last|this|our)"
+    r")\b",
+    re.IGNORECASE,
+)
+_LEVEL_PREFIX = re.compile(r"\b(?:bei|mit|at|with)\s*[*_]*$", re.IGNORECASE)
+_NEGATED = re.compile(
+    r"\b(?:nicht|kein\w*|weder|not|never|no)\b[^.!?;\n]{0,62}$", re.IGNORECASE
+)
+
+
+def _verbal_change(match: re.Match[str], value: Decimal, bound: bool) -> Decimal | None:
+    """Keep the stated direction and reject ambiguous or contradictory signs."""
+    prefix = match.string[max(0, match.start() - 70) : match.start()]
+    suffix = match.string[match.end() : match.end() + 72]
+    words = _CHANGE_WORDS.match(suffix)
+    if not words or _LEVEL_PREFIX.search(prefix):
+        return None
+    lower = words["lower"] or (words["relation"] or "").casefold() in {
+        "unter",
+        "unterhalb",
+        "below",
+    }
+    if (
+        bound
+        or _NEGATED.search(prefix)
+        or match[1][0] in "-\u2212"
+        or (lower and match[1].startswith("+"))
+        or re.search(r"[+\-\u2212]\s*[*_]*$", prefix)
+        or not value
+    ):
+        raise UnsupportedPercentage
+    return -value if lower else value
+
+
+def _numbers(text: str) -> Iterator[tuple[Decimal, bool, re.Match[str]]]:
+    for match in _PERCENT.finditer(text):
+        value = Decimal(match[1].replace(",", ".").replace("\u2212", "-"))
+        prefix = text[max(0, match.start() - 36) : match.start()]
+        suffix = text[match.end() : match.end() + 36]
+        yield value, bool(_BOUND.search(prefix) or _BOUND_AFTER.match(suffix)), match
+
+
+def _bounds(current: str, previous: Sequence[str]) -> set[Decimal]:
+    """Reuse only the latest user comparison. Never promote old observations."""
+    for text in (current, *reversed(previous)):
+        numbers = list(_numbers(text))
+        if numbers:
+            return {value for value, comparison, _ in numbers if comparison}
+    return set()
+
+
+def _values(data: object, path: tuple[str, ...]) -> Iterator[object]:
+    if not path:
+        yield data
+    elif path[0] == "*" and isinstance(data, list):
+        for item in data:
+            yield from _values(item, path[1:])
+    elif isinstance(data, Mapping) and path[0] in data:
+        yield from _values(data[path[0]], path[1:])
+
+
+def _quantity(raw: object) -> Decimal | None:
+    if type(raw) not in (str, int, float):
+        return None
+    text = str(raw)
+    if not re.fullmatch(
+        r"[+-]?[0-9]{1,24}(?:\.[0-9]{1,36})?(?:[eE][+-]?[0-9]{1,3})?", text
+    ):
+        return None
+    return Decimal(text)
+
+
+def _computed(record: EvidenceRecord) -> Decimal | None:
+    payload = record.payload()
+    if (
+        not isinstance(payload, dict)
+        or record.provenance.get("calculator") != "framework"
+    ):
+        return None
+    op = payload.get("operation")
+    if not isinstance(op, str) or op != record.provenance.get("operation"):
+        return None
+    scope = payload.get("scope")
+    if op == "percentage" or (
+        isinstance(scope, dict)
+        and scope.get("unit") in ("%", "percent")
+        and op in ("sum", "average", "minimum", "maximum")
+    ):
+        return _quantity(payload.get("value"))
+    return None
+
+
+def _reported(
+    records: Sequence[EvidenceRecord],
+    cited: frozenset[str],
+    catalog: ManagerCatalog,
+) -> tuple[bool, set[Decimal], set[Decimal] | None]:
+    values: set[Decimal] = set()
+    changes: set[Decimal] | None = None
+    active = False
+    for record in records:
+        included = record.evidence_id in cited
+        if record.kind == "calculation" and included:
+            result = _computed(record)
+            if result is not None:
+                values.add(result)
+            continue
+        if record.kind != "query":
+            continue
+        args = record.manager_arguments("query")
+        entry = catalog.entries.get(args["manager"]) if args is not None else None
+        if entry is None or not entry.percentage_paths:
+            continue
+        page = record.payload()
+        if not isinstance(page, dict):
+            continue
+        rows = page.get("data")
+        if not isinstance(rows, list):
+            continue
+        for path in entry.percentage_paths:
+            for raw in _values(rows, ("*", *path)):
+                active = True
+                change = path in entry.percentage_change_paths
+                if change and changes is None:
+                    changes = set()
+                number = _quantity(raw)
+                if included and number is not None:
+                    values.add(number)
+                    if change and changes is not None:
+                        changes.add(number)
+    return active, values, changes
+
+
+def only_unavailable_rates(
+    records: Sequence[EvidenceRecord], catalog: ManagerCatalog | None
+) -> bool:
+    """A checked field is present but no eligible result supplies a numeric rate."""
+    if catalog is None:
+        return False
+    active, values, _ = _reported(
+        records, frozenset(record.evidence_id for record in records), catalog
+    )
+    return active and not values
+
+
+def verify_percentages(
+    answer: str,
+    user_text: str,
+    records: Sequence[EvidenceRecord],
+    evidence_ids: tuple[str, ...],
+    catalog: ManagerCatalog | None,
+    *,
+    previous_user_texts: Sequence[str] = (),
+) -> None:
+    """Check displayed percent literals, including rounded values.
+
+    A matching number alone cannot prove attribution, completeness or causation.
+    User-provided bounds can be repeated as comparisons, never as observations.
+    """
+    if catalog is None or not evidence_ids or not _PERCENT.search(answer):
+        return
+    active, values, changes = _reported(records, frozenset(evidence_ids), catalog)
+    if not active:
+        return
+    bounds = _bounds(user_text, previous_user_texts)
+    for number, is_bound, match in _numbers(answer):
+        supported = values
+        if changes is not None:
+            signed = _verbal_change(match, number, is_bound)
+            if signed is not None:
+                number, supported = signed, changes
+        if number in supported or (is_bound and (number == 100 or number in bounds)):
+            continue
+        tolerance = Decimal("0.5").scaleb(int(number.as_tuple().exponent))
+        if number and any(abs(number - v) <= tolerance for v in supported):
+            continue
+        raise UnsupportedPercentage

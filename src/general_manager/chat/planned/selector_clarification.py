@@ -9,10 +9,7 @@ import re
 from typing import Any, NoReturn
 
 from general_manager.chat.planned.clarification import CLARIFICATION_SCHEMA
-from general_manager.chat.planned.evidence import (
-    EvidenceRecord,
-    canonical_call_identity,
-)
+from general_manager.chat.planned.evidence import EvidenceRecord
 
 RECORD_LABEL_FIELDS = ("name", "designation", "code")
 _MANAGER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -112,25 +109,14 @@ def _render_selector(
     record = next((item for item in records if item.evidence_id == evidence_id), None)
     if record is None or record.kind != "query":
         _invalid()
-    identity = json.loads(record.call_identity)
-    if (
-        not isinstance(identity, dict)
-        or set(identity) != {"name", "args"}
-        or identity["name"] != "query"
-    ):
-        _invalid()
-    args = identity["args"]
-    if not isinstance(args, dict) or record.call_identity != canonical_call_identity(
-        "query", args
-    ):
+    args = record.manager_arguments("query")
+    if args is None:
         _invalid()
     manager = args.get("manager")
     fields = args.get("fields")
     if (
         not isinstance(manager, str)
         or not _MANAGER_NAME.fullmatch(manager)
-        or record.provenance.get("manager") != manager
-        or record.provenance.get("tool") != "query"
         or not isinstance(fields, list)
         or field not in fields
     ):

@@ -69,6 +69,8 @@ class Message:
     clarification_metadata: dict[str, Any] | None = None
     reference_binding: ReferenceBinding | None = None
     schema_observation: SchemaObservation | None = None
+    # Internal provenance for the read selector. Never exposed as an instruction.
+    persisted_query_sha256: str | None = None
 
 
 @dataclass(frozen=True)

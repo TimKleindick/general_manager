@@ -35,11 +35,77 @@ describe the search scope without claiming that the entity does not exist or
 that it has zero related records. An error, a partial page or a null response
 cannot establish an empty result.
 
+### Conditional reads of a registered source
+
+An application may add `availability` to a catalog entry. For example, a
+published report can name a registry manager, its direct report key and
+its boolean publication flag. These three GraphQL names are pinned in the
+catalog fingerprint and remain outside model-authored plans.
+
+A terminal read of one declared manager can depend on one independent registry
+lookup. Before dispatch, the scheduler checks the single current, linked,
+selected query result. It must filter the registry key by the exact target
+manager name and select just the key and flag. One complete row that repeats
+the key and explicitly returns boolean false establishes that the dependent
+source is unavailable. An empty page, another key, a null flag, a partial
+page, an unrelated query, a missing declaration or an error cannot do so.
+Multiple source managers and additional dependencies leave the original
+tasks intact.
+
+The audit event `task_not_applicable` marks a read that was never dispatched.
+The private result records its status and the prerequisite evidence ID.
+Terminal coverage counts applicable root tasks. The check remains a required
+task and synthesis must cite its own query evidence, including on fallback.
+An unavailable source supplies no amount. A positive flag requires the
+ordinary read and all its evidence. A failed or previously blocked task keeps
+its outcome.
+
 Large prompts can represent repeated schema descriptions and rectangular
 result rows compactly. Each supported representation must expand to the original
 structure, including ordered rows, source metadata and evidence IDs. A compact
 historical result has the same authority as its original. Synthesis must cite
 the literal eligible IDs from the current answer contract.
+
+An executor may receive an upstream manager's overview as ordered rows in
+`gm.reference-data/8`. Each such overview has its own verified call, task,
+evidence ID and snapshot. Its fields can be reconstructed from those rows
+alone. A repeated manager can only share the same page table when the full
+descriptions agree. Any query payload and its visibility stay independent.
+Before dispatch the decoder checks the compact rows against the bound source
+and verifies the complete reconstructed input.
+
+For a category, color or severity, a related key links a record to its
+definition. Select the readable label with the record or verify the mapping
+through a separate authorized lookup. When a warning or milestone could be
+mistaken for the requested condition, explain the difference briefly. Keep
+each date and owner with the finding that supports it.
+
+## Evidence from a server-defined read
+
+A planner selection identifies a sequence of queries. It supplies no data
+and satisfies no requirements by itself. Each step uses the ordinary query
+tool and binds an exact manager and field. Before deriving a new filter,
+the server verifies a single linked record for each previous requirement,
+its schema witness and its complete page. An ambiguous identity, partial
+page or changed schema leaves further investigation to the executor.
+The executor must still select the supporting evidence for every required
+read. Synthesis uses those selections even when a turn repeats an earlier
+lookup.
+
+## Earlier schema observations
+
+Before a planned read uses earlier messages, the planner, executor and
+synthesizer can refer to an earlier native schema by its recorded origin,
+view, snapshot and hashes. The reference includes how to reload the schema.
+It replaces an older description only if the stored bytes match the source
+and the reference is shorter. The stored conversation, earlier query results,
+user choices and units remain intact. A historical reference cannot satisfy
+a current task. Inspect the current schema to obtain current evidence.
+
+Building a request counts against the remaining time. Before dispatch, the
+executor checks the deadline again after preparing the provider payload. If
+that work used up the time, the request ends without starting another call.
+A deadline during an in-flight call can still leave usage unreported.
 
 ## Exact query fields
 
@@ -54,6 +120,14 @@ complete empty read is still evidence. Results with another field, sort, or a
 missing value can guide the executor but cannot satisfy that requirement. A
 parent task can reuse a selected child read only if the read itself meets the
 parent's declared field and order.
+
+A plan that must include dated and undated records requests the complete
+inventory and selects the optional dates alongside the record identity. It
+can compare records with evidenced dates while keeping the other rows in
+the source population. An optional date cannot serve as a required field for
+this inventory. A task that explicitly requires a primary sort must preserve
+the sort and its scope. Filtering away missing values to satisfy that
+requirement would change the question.
 
 For example, a plan that explicitly requires the creation timestamp cannot
 use a row ordered by ID as proof of the most recently created project. This
@@ -105,11 +179,19 @@ use the same policy when their derivations are verified again.
 
 
 An explicit calculation requirement with `binding=null` is valid pending work.
-It must acquire an exact binding before calculation or completion. Use
+It requires an exact binding before calculating. Use
 `bind_calculation` on its own or pass the binding to `calculate_groups` for an
 ordinary direct query sum. The executor context includes `deferred_calculations` and
 `deferred_calculation_context_version=gm.deferred-calculations/1` while such work
 exists.
+
+One task may complete without binding or computing its aggregate when the
+sole filtered query proves an empty population (`data=[]`, `total_count=0`,
+`complete=true` and `has_more=false`). This applies to one direct `sum`,
+`average`, `minimum` or `maximum` with no selected groups, conversion or
+cross-query operation. Select the linked query and any required schema
+evidence. Report that no records matched. Absence supplies no numeric value.
+A `count` still requires a calculation.
 
 Each entry identifies the declared requirement and operation, the required
 binding action, and earlier same-task query/calculation requirements with their
@@ -173,7 +255,12 @@ automatically, and a partial query cannot create a missing receipt.
 
 The root `data` array must be nonempty, have `complete=true` and `has_more=false`,
 and have an integer `total_count` equal to the number of rows. Group keys use
-the existing declared scalar fields and explicit UTC-year transformations.
+the declared `group_by` values followed by `utc_year_by` values. A UTC year
+from a child date can be the child dimension of a subtotal. A `rollup_prefix`
+requires at least one child dimension. A combined root sum requires a unit
+field on each row. When supplying explicit operands for either a rollup or
+a combined group, supply every leaf path. Individual group anchors do not
+stand for multiple groups.
 Groups keep first-observed order, and their generated operands keep original
 row order. Each row contributes exactly once to its observed group. Typed
 group values retain the existing JSON identity rules, including null values.
@@ -205,6 +292,13 @@ unresolved business conventions remain unresolved.
 
 ## One group's share of a total
 
+A change in planned volumes uses the same population in both periods. Derive
+the signed difference as target minus baseline. With a positive baseline,
+use that difference as the numerator and the baseline as the denominator of
+the relative change. A request to establish coverage or direction alone can
+be answered from the complete series. A year beyond its horizon supplies no
+numeric operand. Missing values cannot establish a zero or continued decline.
+
 For a percentage of a complete population, supply the selected group's sum
 first and the full ungrouped sum second. Both must come from the same authorized
 query with compatible paths, filters and units. The grouped receipt must
@@ -212,6 +306,12 @@ identify exactly one group whose numeric leaves form a proper subset of the
 total's leaves. The same checks apply to deferred bindings. Matching numeric
 values alone cannot establish membership. A zero denominator leaves the
 percentage undefined.
+
+A corrected query may have its own total. Each numerator must match exactly
+one total from its source query. Subtracting two verified shares of the same
+total yields percentage points. The resulting scope retains both numerator
+receipts and their common denominator. Separate totals with the same numeric
+value cannot establish that relationship.
 
 ## Declaring units and conversion authority
 

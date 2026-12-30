@@ -215,6 +215,24 @@ class EvidenceRecord:
             payload_json=_canonical_json(payload),
         )
 
+    def manager_arguments(self, tool: str) -> dict[str, Any] | None:
+        """Return detached tool arguments only when identity and provenance agree."""
+        try:
+            call = json.loads(self.call_identity)
+            args = call.get("args") if isinstance(call, dict) else None
+            if (
+                not isinstance(args, dict)
+                or not isinstance(args.get("manager"), str)
+                or not args["manager"]
+                or self.provenance.get("tool") != tool
+                or self.provenance.get("manager") != args["manager"]
+                or canonical_call_identity(tool, args) != self.call_identity
+            ):
+                return None
+        except (TypeError, ValueError):
+            return None
+        return args
+
     def payload(self) -> Any:
         """Decode and return a fresh payload snapshot on every access."""
         return _decode_json(self.payload_json)
@@ -463,6 +481,27 @@ def _selects_direct_field(selection: object, field: str) -> bool:
     )
 
 
+def selects_query_field(selection: object, binding: QueryFieldBinding) -> bool:
+    """Check a literal scalar selection, optionally inside one exact relationship."""
+    if binding.relation is None:
+        return _selects_direct_field(selection, binding.field)
+    if not isinstance(selection, Mapping):
+        return False
+    if set(selection) == {binding.relation}:
+        fields = selection[binding.relation]
+    elif (
+        selection.get("field") == binding.relation
+        and set(selection) <= {"field", "arguments", "fields"}
+        and isinstance(selection.get("arguments", {}), Mapping)
+    ):
+        fields = selection.get("fields")
+    else:
+        return False
+    return isinstance(fields, list) and any(
+        _selects_direct_field(f, binding.field) for f in fields
+    )
+
+
 def _query_field_compatible(binding: QueryFieldBinding, record: EvidenceRecord) -> bool:
     try:
         call = json.loads(record.call_identity)
@@ -475,7 +514,7 @@ def _query_field_compatible(binding: QueryFieldBinding, record: EvidenceRecord) 
         return False
     fields = args.get("fields")
     if not isinstance(fields, list) or not any(
-        _selects_direct_field(selection, binding.field) for selection in fields
+        selects_query_field(selection, binding) for selection in fields
     ):
         return False
     if binding.direction is not None:
@@ -498,11 +537,15 @@ def _query_field_compatible(binding: QueryFieldBinding, record: EvidenceRecord) 
         return False
     if not rows:
         return payload.get("complete") is True
-    return all(
-        isinstance(row, Mapping)
-        and isinstance(row.get(binding.field), (str, bool, int, float))
-        for row in rows
-    )
+    for row in rows:
+        if not isinstance(row, Mapping):
+            return False
+        parent = row if binding.relation is None else row.get(binding.relation)
+        if not isinstance(parent, Mapping) or not isinstance(
+            parent.get(binding.field), (str, bool, int, float)
+        ):
+            return False
+    return True
 
 
 def _compatible(requirement: EvidenceRequirement, record: EvidenceRecord) -> bool:

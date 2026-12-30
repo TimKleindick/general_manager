@@ -119,3 +119,72 @@ def test_string_only_pooling_does_not_serialize_containers_for_string_matching(
     assert api._transport_size(result) < api._transport_size(projection)
     # A dictionary/list JSON representation cannot equal a selected JSON string.
     assert encoded_source_containers == []
+
+
+@pytest.mark.parametrize("kind", ["small", "strings", "shapes", "lists"])
+def test_each_unchanged_projection_is_sized_once_per_rewrite(monkeypatch, kind):
+    api = codec()
+    if kind == "small":
+        rows = [[{"field": word} for _ in range(13)] for word in ("common", "other")]
+    elif kind == "strings":
+        rows = [["~repeated label to escape"] * 15, ["a repeated label"] * 15]
+    elif kind == "shapes":
+        rows = [
+            [
+                {
+                    f"long_field_name_{word}_alpha": i,
+                    f"long_field_name_{word}_beta": i + 1,
+                }
+                for i in range(18)
+            ]
+            for word in ("first", "second")
+        ]
+    else:
+        rows = []
+        for count in (api.MIN_WIDE_KEYS, api.MIN_WIDE_KEYS + 11):
+            entries = [
+                f"list entry {j:03d} with some additional text" for j in range(count)
+            ]
+            rows.extend([entries, [*entries[:-1], "changed"]])
+
+    projection = {
+        "format": api.REFERENCE_VERSION,
+        "objects": [],
+        "reference": {"rows": rows},
+    }
+    original = deepcopy(projection)
+    slots = (api.SchemaSlot((), "reference_data", "{}"),)
+    measured = []
+    real_size = api._transport_size
+
+    def track(item):
+        measured.append(api._dump(item))
+        return real_size(item)
+
+    monkeypatch.setattr(api, "_transport_size", track)
+    if kind == "shapes":
+        result = api._share_key_shapes(projection, slots)
+    elif kind == "lists":
+        result = api._share_similar_lists(projection, slots)
+    else:
+        result = api._share_small_containers(
+            projection, slots, strings_only=kind == "strings"
+        )
+    assert projection == original
+    assert len(result["objects"]) >= 2
+    assert real_size(result) < real_size(original)
+    assert len(measured) >= 3
+    assert len(measured) == len(set(measured))
+
+
+def test_unprofitable_input_needs_no_transport_check(monkeypatch):
+    api = codec()
+    slots = (api.SchemaSlot((), "reference_data", "{}"),)
+    projection = {"format": api.VERSION, "objects": [], "reference": {"x": 1}}
+    monkeypatch.setattr(api, "_transport_size", lambda _: pytest.fail("no candidate"))
+    for rewrite in (
+        api._share_small_containers,
+        api._share_key_shapes,
+        api._share_similar_lists,
+    ):
+        assert rewrite(projection, slots) is projection

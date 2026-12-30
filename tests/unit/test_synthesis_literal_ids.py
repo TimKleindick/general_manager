@@ -113,3 +113,44 @@ def test_structured_dispatch_sees_the_same_contract_as_the_text_adapter():
         complete_provider_round(Provider(), source, [], 5, response_schema=expected)
     )
     assert checked == [True]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_text_provider_gets_the_answer_prefix_before_generating_prose(retry):
+    identifier = "source:query:1"
+    messages = messages_for(identifier, retry)
+    sent = payload("test", codec.compact_messages(messages), [])
+    instructions = " ".join(
+        line["content"] for line in sent["input"] if line["role"] == "developer"
+    )
+    assert '{"answer":"' in instructions
+    assert "evidence_ids" in instructions and "clarification" in instructions
+    assert identifier not in instructions
+    malformed = 'Some unquoted prose.","evidence_ids":["source:query:1"]}'
+    with pytest.raises(json.JSONDecodeError):
+        synthesis._parse_result(malformed, frozenset([identifier]))
+    text = 'A "quoted" response.' + chr(10) + "Second line."
+    response = json.dumps({"answer": text, "evidence_ids": [identifier]})
+    assert synthesis._parse_result(response, frozenset([identifier]))[0] == text
+
+
+def test_clarification_without_evidence_keeps_the_base_output_contract():
+    messages = synthesis._messages("Which period?", (), {})
+    data = json.loads(messages[-1].content.split("=", 1)[1])
+    assert not data["resolved_evidence"]
+    assert "clarification" in messages[0].content
+    assert '{"answer":"' not in messages[0].content
+
+
+@pytest.mark.parametrize("data", [[], [{"value": 0}]])
+def test_data_format_instruction_uses_current_rows(data):
+    record = EvidenceRecord.create(
+        "r:query:1",
+        "r",
+        "query",
+        "read",
+        {"tool": "query"},
+        {"data": data, "complete": True},
+    )
+    messages = synthesis._messages("Which period?", (record,), {})
+    assert ('{"answer":"' in messages[0].content) is bool(data)

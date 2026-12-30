@@ -117,26 +117,27 @@ def test_http_admission_does_not_construct_legacy_provider():
     from general_manager.chat import views
 
     request = SimpleNamespace(user=None)
+    conversation = object()
     importer = Mock(side_effect=AssertionError("unused provider construction"))
     with (
         patch.object(views, "_parse_json_body", return_value={"text": "read records"}),
         patch.object(views, "_ensure_session_key", return_value="session"),
         patch.object(views, "_request_scope", return_value={}),
         patch.object(views, "enforce_chat_rate_limit", return_value=None),
-        patch.object(views, "_conversation_for_request", return_value=object()),
+        patch.object(views, "_conversation_for_request", return_value=conversation),
         patch.object(views, "append_chat_message"),
-        patch.object(
-            views,
-            "_build_messages",
-            new=AsyncMock(return_value=[Message("user", "read records")]),
+        patch(
+            "general_manager.chat.context.build_conversation_context", return_value=[]
         ) as context,
+        patch.object(views, "_build_messages", new=AsyncMock()) as legacy,
         patch.object(views, "emit_chat_message_received"),
     ):
         prepared = asyncio.run(
             views._prepare_message_request(request, provider_importer=importer)
         )
     assert prepared.provider is None
-    assert context.await_args.kwargs["allow_summarization"] is False
+    context.assert_called_once_with(conversation, prefer_dialogue=True)
+    legacy.assert_not_awaited()
     importer.assert_not_called()
 
 

@@ -97,3 +97,28 @@ def test_explicit_current_year_and_later_period_change_reach_synthesis_exactly(
     assert evidence["payload"] == output
     assert record.payload() == before
     assert "2026" not in rule
+
+
+@pytest.mark.parametrize(
+    "follow_up",
+    (
+        "Which of those three opened in February?",
+        "Which stores opened in that year?",
+    ),
+)
+def test_ranking_members_do_not_implicitly_replace_an_explicit_population(follow_up):
+    prior = [
+        Message("user", "Rank the top three stores by visits in region A in 2032."),
+        Message("assistant", "The top three were One, Two and Three."),
+    ]
+    for messages in (
+        _request_messages(follow_up, prior, {}, correction=False),
+        _messages(follow_up, (), {}, "", prior),
+    ):
+        instructions = " ".join(msg.content for msg in messages if msg.role == "system")
+        assert "rank limit" in instructions and "ranked members" in instructions
+        assert "refers to them" in instructions
+        assert "qualifying records outside" in instructions
+        body = json.loads(messages[-1].content.split("=", 1)[1])
+        assert body["original_request"] == follow_up
+        assert body["conversation_context"][0]["content"] == prior[0].content

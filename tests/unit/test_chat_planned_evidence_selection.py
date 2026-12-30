@@ -275,3 +275,149 @@ def test_completion_rechecks_deadline_after_real_coverage_validation(
     else:
         assert runtime.status == "resolved"
         assert runtime.selected_evidence_ids == ("selected",)
+
+
+def _source_records(*, change=""):
+    import json
+    from tests.unit.test_executor_page_rows import overview
+
+    schema = overview(42)
+    schema["output_fields"].update(
+        id={"type": "ID!"},
+        area={"type": "Float", "description": "Floor area in m²"},
+        site={"type": "SiteType"},
+    )
+    schema["filter_descriptions"] = {"site": "The project site"}
+    snapshot = schema["snapshot"]
+    records = [
+        EvidenceRecord.create(
+            "source:schema:1",
+            "source",
+            "schema",
+            canonical_call_identity(
+                "get_manager_schema", {"manager": "Bookings", "view": "overview"}
+            ),
+            {
+                "tool": "get_manager_schema",
+                "manager": "Bookings",
+                "kind": "schema",
+                "schema_view": "overview",
+                "snapshot": snapshot if change != "stale" else "0" * 64,
+            },
+            schema,
+        )
+    ]
+    for n, field in enumerate(("area", "site"), 2):
+        fields = ["id", field if field == "area" else {"site": ["name"]}]
+        witness = {"Bookings": snapshot}
+        records.append(
+            EvidenceRecord.create(
+                f"source:query:{n}",
+                "source",
+                "query",
+                canonical_call_identity(
+                    "query",
+                    {"manager": "Bookings", "filters": {"id": n}, "fields": fields},
+                ),
+                {
+                    "tool": "query",
+                    "manager": "Bookings",
+                    "kind": "query",
+                    "query_schema_witness": json.dumps(
+                        {
+                            "version": 1,
+                            "before": witness,
+                            "after": witness,
+                            "stable": change != "unstable",
+                        }
+                    ),
+                },
+                {
+                    "data": [
+                        {"id": n, field: None if field == "area" else {"name": "North"}}
+                    ],
+                    "complete": change != "partial",
+                    "has_more": change == "partial",
+                    "total_count": 1,
+                },
+            )
+        )
+    return records
+
+
+def _dependent_inputs(change=""):
+    from general_manager.chat.planned.models import SchemaBinding
+
+    schema = EvidenceRequirement("overview", "schema", "load", None)
+
+    def task(name, manager):
+        template = _task(name)
+        return replace(
+            template,
+            requirements=(
+                replace(
+                    schema, schema=SchemaBinding(manager, "overview", (), "current")
+                ),
+                *template.requirements,
+            ),
+            completion_criteria=("overview", "query"),
+        )
+
+    source = task("source", "Bookings")
+    following = replace(
+        task("next", "Bookings" if change == "same" else "Tariffs"),
+        depends_on=("source",),
+        routing_features=("has_dependency",),
+    )
+    runner = _runner(lambda *_: pytest.fail("no tools"), tasks=[source, following])
+    rows = _source_records(change=change)
+    runner.evidence.observe_schema("source", rows[0].payload())
+    rt = runner.runtimes["source"]
+    rt.status = "resolved"
+    for row in rows:
+        runner.evidence.add(
+            row, requirement=source.requirements[0 if row.kind == "schema" else 1]
+        )
+    rt.selected_evidence_ids = tuple(row.evidence_id for row in rows)
+    return runner, rows
+
+
+def test_downstream_executor_needs_only_read_fields_of_another_manager():
+    import json
+    from general_manager.chat.planned.scheduler import _executor_messages
+    from general_manager.chat.planned.schema_projection import (
+        compact_messages,
+        logical_messages,
+    )
+
+    runner, rows = _dependent_inputs()
+    target = runner.runtimes["next"]
+    original = rows[0].payload()
+    dependencies = runner._dependency_evidence(target)
+    ref, *queries = dependencies
+    assert ref["kind"] == "schema_reference"
+    assert ref["evidence_id"] == rows[0].evidence_id
+    assert ref["provenance"] == dict(rows[0].provenance)
+    assert ref["call_identity"] == rows[0].call_identity
+    assert ref["payload"]["filter_descriptions"] == original["filter_descriptions"]
+    assert ref["payload"]["output_fields"] == {
+        k: original["output_fields"][k] for k in ("area", "id", "site")
+    }
+    assert [q["payload"] for q in queries] == [r.payload() for r in rows[1:]]
+    assert [q["call_identity"] for q in queries] == [r.call_identity for r in rows[1:]]
+    assert len(json.dumps(ref)) < len(json.dumps(original)) // 3
+    messages = _executor_messages(
+        "price", target.task, runner.evidence, dependency_evidence=dependencies
+    )
+    assert logical_messages(compact_messages(messages)) == messages
+    assert "bookedArea0001List" not in messages[1].content
+    assert runner.synthesis_evidence() == tuple(rows)
+    assert rows[0].payload() == original
+
+
+@pytest.mark.parametrize("change", ["same", "stale", "unstable", "partial"])
+def test_uncertain_or_still_needed_dependency_keeps_full_schema(change):
+    runner, rows = _dependent_inputs(change)
+    first, *_ = runner._dependency_evidence(runner.runtimes["next"])
+    assert first["kind"] == "schema"
+    assert first["payload"] == rows[0].payload()

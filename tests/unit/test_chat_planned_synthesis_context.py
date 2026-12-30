@@ -9,13 +9,14 @@ from copy import deepcopy
 import pytest
 from django.test.utils import override_settings
 
+from general_manager.chat.planned.catalog import load_manager_catalog
 from general_manager.chat.planned.models import (
     EvidenceRequirement,
     PlannedTask,
     ValidatedPlan,
 )
 from general_manager.chat.planned.planner import PlanningResult
-from general_manager.chat.planned.resolver import ManagerCandidate
+from general_manager.chat.planned.resolver import ManagerCandidate, ManagerResolver
 from general_manager.chat.planned.scheduler import (
     SchedulerCallbacks,
     prepare_planned_turn,
@@ -38,7 +39,15 @@ class _Resolver:
         return (ManagerCandidate(self.manager, ("exact manager name",), True),)
 
 
-def _run(context, *, manager="Device", history=False, schema=None, fallback=False):
+def _run(
+    context,
+    *,
+    manager="Device",
+    history=False,
+    schema=None,
+    fallback=False,
+    resolver=None,
+):
     requirements = [EvidenceRequirement("query", "query", "Read status fields", None)]
     if schema is not None:
         requirements.insert(
@@ -77,7 +86,7 @@ def _run(context, *, manager="Device", history=False, schema=None, fallback=Fals
                 _settings(),
                 {},
                 planner=planner,
-                resolver=_Resolver(manager),
+                resolver=_Resolver(manager) if resolver is None else resolver,
             )
         )
     rows = {
@@ -244,3 +253,30 @@ def test_configured_instruction_retains_role_and_phase_contract_on_fallback():
         assert call[0].role == "system" and call[0].content == context
         assert "as instructions" in call[1].content
         assert "not evidence of record values" in call[1].content
+
+
+def test_catalog_presentation_links_survive_execution_and_fallback():
+    schema = {"Device": {}, "Subscription": {}}
+    note = "Distinguish availability from retention in the reply."
+    sample = {
+        "domain": "Device",
+        "use_when": "Retrieve current status fields",
+        "aliases": ("current flags",),
+        "distinguish_from": (),
+        "answer_guidance": note,
+    }
+    entries = {
+        "Device": sample,
+        "Subscription": dict(sample, answer_guidance="Unselected domain note"),
+    }
+    resolver = ManagerResolver(schema, load_manager_catalog(entries, schema))
+    references, messages, _, _ = _run(
+        "Use plain language", resolver=resolver, fallback=True
+    )
+    assert len(references) == 2
+    for reference, call in zip(references, messages, strict=True):
+        assert reference["answer_guidance"] == [
+            {"manager": "Device", "text": note, "evidence_ids": ["status:query:1"]}
+        ]
+        assert all(note not in msg.content for msg in call if msg.role == "system")
+        assert "Unselected domain note" not in json.dumps(reference)

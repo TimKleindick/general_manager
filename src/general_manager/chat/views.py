@@ -747,6 +747,7 @@ async def _iter_prepared_message_events(
         prepared.messages,
         planned_settings,
         _planned_catalog_summary(planned_settings),
+        conversation=prepared.conversation,
         callbacks=callbacks,
         scope=prepared.scope,
     )

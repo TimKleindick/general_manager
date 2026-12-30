@@ -169,3 +169,77 @@ def test_combined_periods_across_entities(monkeypatch, case):
         (rows[p[1]]["facility"]["code"], rows[p[1]]["entries"][p[3]]["period"])
         for p in paths
     } == set(map(tuple, corrected["selected_groups"]))
+
+
+@pytest.mark.parametrize("action", ["bind_calculation", "calculate_groups"])
+def test_combining_root_rows_needs_a_direct_common_unit_and_explains_it(action):
+    request = dict(selection(), value_path=["privateValue"], unit_path=None)
+    parsed, error = _parse_action_with_feedback(json.dumps(command(request, action)))
+    assert parsed is None and error["code"] == "invalid_calculation_binding"
+    detail = error.get("detail", "")
+    for word in ("unit_path", "root", "query", "same unit"):
+        assert word in detail
+    for private in ("west", "east", "privateValue"):
+        assert private not in detail
+    for schema in (PLAN_SCHEMA, executor_action_schema(bind_group_sums=True)):
+        assert detail in json.dumps(schema)
+    # A nested unit is not a unit for a different root scalar.
+    child = dict(request, unit_path=["measurements", "*", "unit"])
+    assert _parse_action_with_feedback(json.dumps(command(child, action)))[0] is None
+    corrected = command(dict(request, unit_path=["unit"]), action)
+    assert _parse_action_with_feedback(json.dumps(corrected)) == (corrected, None)
+    separate = command(dict(request, combine_groups=False), action)
+    assert _parse_action_with_feedback(json.dumps(separate)) == (separate, None)
+
+
+@pytest.mark.parametrize("second_unit", ["pieces", "kg", None])
+def test_root_selection_stays_atomic_on_missing_or_mixed_units(
+    monkeypatch, second_unit
+):
+    query = EvidenceRequirement(
+        "observed", "query", "Published facility readings", None
+    )
+    aggregate = EvidenceRequirement(
+        "combined", "calculation", "Combine two periods", "sum", binding_required=True
+    )
+    task = replace(
+        _task("t"),
+        requirements=(query, aggregate),
+        completion_criteria=("observed", "combined"),
+        routing_features=("requires_calculation",),
+    )
+    runner = _runner(lambda *_: pytest.fail("No new tool was requested"), tasks=[task])
+    rows = [
+        {"month": "2025-11", "amount": 65, "unit": second_unit},
+        {"month": "2025-10", "amount": 19, "unit": "pieces"},
+        {"month": "2025-12", "amount": 800, "unit": "pieces"},
+    ]
+    runner.evidence.add(
+        EvidenceRecord.create(
+            "q",
+            "t",
+            "query",
+            canonical_call_identity("query", {"manager": "Readings"}),
+            {},
+            dict(data=rows, complete=True, has_more=False, total_count=len(rows)),
+        ),
+        requirement=query,
+    )
+    scope = dict(
+        source_requirement_ids=["observed"],
+        value_path=["amount"],
+        unit_path=["unit"],
+        group_by=[["month"]],
+        selected_groups=[["2025-10"], ["2025-11"]],
+        combine_groups=True,
+    )
+    _record_rounds(monkeypatch, [command(scope, "calculate_groups")])
+    result = asyncio.run(runner._execute_one_pass(runner.runtimes["t"], ()))
+    if second_unit == "pieces":
+        assert result is None
+        _, one = runner.evidence.records
+        assert (
+            one.payload()["value"] == 84 and one.payload()["scope"]["unit"] == "pieces"
+        )
+    else:
+        assert result == "provider_failed" and len(runner.evidence.records) == 1

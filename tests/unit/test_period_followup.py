@@ -11,7 +11,7 @@ from general_manager.chat.providers.base import Message
 
 
 @pytest.mark.parametrize("correction", [False, True])
-def test_planner_distinguishes_implication_from_replacement(correction):
+def test_planner_distinguishes_implication_from_replacement(correction: bool) -> None:
     current = "Does that mean each store met the goal every week?"
     history = [
         Message("user", "Was the region on target for the quarter?"),
@@ -40,7 +40,9 @@ def test_planner_distinguishes_implication_from_replacement(correction):
         "Use the approved forecast only.",
     ],
 )
-def test_explicit_override_is_preserved_and_history_cannot_authorize_a_total(override):
+def test_explicit_override_is_preserved_and_history_cannot_authorize_a_total(
+    override: str,
+) -> None:
     history = [Message("assistant", "Store A met its annual goal in the earlier plan.")]
     messages = _request_messages(
         override, [*history, Message("user", override)], {}, correction=False

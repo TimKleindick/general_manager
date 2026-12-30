@@ -89,6 +89,7 @@ def _capture_cli(module, monkeypatch, tmp_path):
         (planner, "_PLANNER_INSTRUCTION"),
         (scheduler, "READ_TOOL_GUIDANCE"),
         (synthesis, "_SYNTHESIS_INSTRUCTION"),
+        (synthesis, "_FORMAT_REPAIR"),
     ],
 )
 def test_each_cli_binds_actual_native_phase_instructions(

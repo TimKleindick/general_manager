@@ -112,7 +112,9 @@ async def prepare_planned_conversation_messages(
     conversation: ChatConversation,
 ) -> list[Message]:
     """Load bounded durable history; each Planned phase owns its instructions."""
-    context = await sync_to_async(build_conversation_context)(conversation)
+    context = await sync_to_async(build_conversation_context)(
+        conversation, prefer_dialogue=True
+    )
     return provider_messages_from_context(context)
 
 
@@ -152,9 +154,10 @@ async def prepare_conversation_messages(
                         summary_text=summary_text,
                         summarized_through=older_messages[-1],
                     )
+    context = await sync_to_async(build_conversation_context)(conversation)
     return [
         Message(role="system", content=build_system_prompt()),
-        *await prepare_planned_conversation_messages(conversation),
+        *provider_messages_from_context(context),
     ]
 
 

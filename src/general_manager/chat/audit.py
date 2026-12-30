@@ -45,6 +45,7 @@ _PLANNED_PROGRESS = frozenset(
         "no_progress",
         "task_blocked",
         "task_resolved",
+        "task_not_applicable",
         "task_awaiting_clarification",
     )
 )

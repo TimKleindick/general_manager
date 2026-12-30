@@ -1,6 +1,7 @@
 """Planner guidance and independent checks of the existing ordered evidence path."""
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -19,7 +20,7 @@ from general_manager.chat.planned.planner import _request_messages
 
 
 @pytest.mark.parametrize("correction", [False, True])
-def test_requested_change_is_planned_before_synthesis(correction):
+def test_requested_change_is_planned_before_synthesis(correction: bool) -> None:
     instruction = _request_messages(
         "Compare the two readings", [], {}, correction=correction
     )[0].content
@@ -31,7 +32,7 @@ def test_requested_change_is_planned_before_synthesis(correction):
     assert "missing is not zero" in instruction
 
 
-def _stock(order, *, fault=None):
+def _stock(order: list[tuple[str, int]], *, fault: str | None = None) -> EvidenceStore:
     store = EvidenceStore()
     source = EvidenceRequirement("read", "query", "Stock observations", None)
     binding = CalculationBinding(
@@ -97,7 +98,7 @@ def _stock(order, *, fault=None):
     return store
 
 
-def _delta(store, target, baseline):
+def _delta(store: EvidenceStore, target: str, baseline: str) -> dict[str, Any]:
     return calculate_evidence(
         "delta",
         "task",
@@ -110,7 +111,9 @@ def _delta(store, target, baseline):
 
 
 @pytest.mark.parametrize("reverse_rows", [False, True])
-def test_signed_stock_change_uses_operand_order_and_retains_measured_zero(reverse_rows):
+def test_signed_stock_change_uses_operand_order_and_retains_measured_zero(
+    reverse_rows: bool,
+) -> None:
     rows = [("start", 17), ("end", 0)]
     store = _stock(rows[::-1] if reverse_rows else rows)
     assert _delta(store, "end", "start")["value"] == -17
@@ -119,6 +122,6 @@ def test_signed_stock_change_uses_operand_order_and_retains_measured_zero(revers
 
 
 @pytest.mark.parametrize("fault", ["missing", "unit", "partial", "source", "basis"])
-def test_incomparable_stock_change_cannot_be_certified(fault):
+def test_incomparable_stock_change_cannot_be_certified(fault: str) -> None:
     with pytest.raises(CalculationError):
         _delta(_stock([("start", 17), ("end", 0)], fault=fault), "end", "start")

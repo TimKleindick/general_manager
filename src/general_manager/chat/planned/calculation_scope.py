@@ -3,12 +3,13 @@
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timezone
+from functools import cached_property
 import json
 import re
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from general_manager.chat.planned.contract import GROUP_SHARE_BINDING
-from general_manager.chat.planned.evidence import EvidenceStore
+from general_manager.chat.planned.evidence import EvidenceRecord, EvidenceStore
 from general_manager.chat.planned.models import CalculationBinding, PlannedTask
 
 if TYPE_CHECKING:
@@ -153,12 +154,65 @@ def child_group_key(
     return [*values, *years]
 
 
+def _parent_binding(binding: CalculationBinding) -> CalculationBinding:
+    """Retain the scalar identity shared by every child of a single parent."""
+    return replace(
+        binding,
+        group_by=tuple(path for path in binding.group_by if "*" not in path),
+        utc_year_by=tuple(path for path in binding.utc_year_by if "*" not in path),
+        selected_groups=(),
+        combine_groups=False,
+        rollup_prefix=None,
+    )
+
+
+def _outside_selection(row: object, binding: CalculationBinding) -> bool:
+    """A missing list cannot supply any value, even a zero.
+
+    Only exclude an explicitly unselected parent. Keep the original root
+    indices, reject missing keys and avoid coercion of strings and numbers.
+    A repeated selected parent must still prove every selected child key.
+    """
+    if not binding.selected_groups:
+        return False
+    indices = [
+        i
+        for i, path in enumerate((*binding.group_by, *binding.utc_year_by))
+        if "*" not in path
+    ]
+    if not indices:
+        return False
+    actual = group_key(row, _parent_binding(binding))
+    if any(
+        type(value) not in (str, int) or (isinstance(value, str) and not value.strip())
+        for value in actual
+    ):
+        return False
+    for selection in binding.selected_groups:
+        expected = [selection[i] for i in indices]
+        if actual == expected or any(
+            type(a) is not type(b) for a, b in zip(actual, expected, strict=True)
+        ):
+            return False
+    return True
+
+
 def observed_child_groups(
-    rows: list[Any], binding: CalculationBinding
+    rows: list[Any], binding: CalculationBinding, *, selected_only: bool = False
 ) -> dict[str, list[tuple[str | int, ...]]]:
     assert binding.value_path is not None
     groups: dict[str, list[tuple[str | int, ...]]] = {}
     for index, row in enumerate(rows):
+        if (
+            selected_only
+            and binding.selected_groups
+            and binding.value_path.count("*") == 1
+        ):
+            children = _field(row, binding.value_path[: binding.value_path.index("*")])
+            if (children is None or children == []) and _outside_selection(
+                row, binding
+            ):
+                continue
         for path in _bound_paths(row, binding.value_path):
             key = json.dumps(
                 child_group_key(row, binding, path), sort_keys=True, allow_nan=False
@@ -171,7 +225,7 @@ def selected_child_groups(
     rows: list[Any], binding: CalculationBinding
 ) -> dict[str, list[tuple[str | int, ...]]]:
     """Resolve declared scalar keys against the complete observed source."""
-    observed = observed_child_groups(rows, binding)
+    observed = observed_child_groups(rows, binding, selected_only=True)
     if not binding.selected_groups:
         return observed
     keys = [json.dumps(group, sort_keys=True) for group in binding.selected_groups]
@@ -180,58 +234,79 @@ def selected_child_groups(
     return {key: observed[key] for key in keys}
 
 
-def _selected_child_group(
-    rows: list[Any], binding: CalculationBinding, leaf: tuple[str | int, ...]
-) -> tuple[list[object], list[tuple[str | int, ...]]]:
-    assert binding.value_path is not None
-    index = leaf[1] if len(leaf) > 1 and leaf[0] == "data" else None
-    if type(index) is not int or not 0 <= index < len(rows):
-        _invalid("child grouping requires an observed group anchor.")
-    if leaf[2:] not in _bound_paths(rows[index], binding.value_path):
-        _invalid("child grouping requires an exact observed value path.")
-    group = child_group_key(rows[index], binding, leaf[2:])
-    encoded = json.dumps(group, sort_keys=True, allow_nan=False)
-    selected = selected_child_groups(rows, binding)
-    if encoded not in selected:
-        _invalid("the child group is outside the declared selection.")
-    paths = selected[encoded]
-    parent_fields = tuple(path for path in binding.group_by if "*" not in path)
-    parent_binding = replace(
-        binding,
-        group_by=parent_fields,
-        utc_year_by=tuple(path for path in binding.utc_year_by if "*" not in path),
-        selected_groups=(),
-        combine_groups=False,
-        rollup_prefix=None,
-    )
-    parent_group = json.dumps(
-        group_key(rows[index], parent_binding), sort_keys=True, allow_nan=False
-    )
-    relevant_parents = {
-        row_index
-        for row_index, row in enumerate(rows)
-        if json.dumps(group_key(row, parent_binding), sort_keys=True, allow_nan=False)
-        == parent_group
-    }
-    if {path[1] for path in paths} != relevant_parents:
-        _invalid("the selected child group is missing from at least one parent row.")
-    return group, paths
+_Leaf = tuple[str | int, ...]
+_Partition = tuple[list[list[object]], list[_Leaf]]
 
 
-def grouped_rollup_paths(
-    rows: list[Any], binding: CalculationBinding
-) -> list[tuple[list[list[object]], list[tuple[str | int, ...]]]]:
-    """Return one certified population per retained grouping prefix."""
-    prefix = 0 if binding.combine_groups else binding.rollup_prefix
-    assert prefix is not None
-    partitions: dict[str, tuple[list[list[object]], list[tuple[str | int, ...]]]] = {}
-    for paths in selected_child_groups(rows, binding).values():
-        key, leaves = _selected_child_group(rows, binding, paths[0])
-        encoded_prefix = json.dumps(key[:prefix], sort_keys=True, allow_nan=False)
-        keys, operands = partitions.setdefault(encoded_prefix, ([], []))
-        keys.append(key)
-        operands.extend(leaves)
-    return list(partitions.values())
+class _ChildGroups:
+    """Index the observed leaves and the complete row set of each parent once."""
+
+    def __init__(self, rows: list[Any], binding: CalculationBinding) -> None:
+        self.binding = binding
+        self.groups = selected_child_groups(rows, binding)
+        self.by_leaf = {
+            path: key for key, paths in self.groups.items() for path in paths
+        }
+        parent = _parent_binding(binding)
+        populations: dict[str, set[int]] = {}
+        self.parents: list[set[int]] = []
+        for index, row in enumerate(rows):
+            key = json.dumps(group_key(row, parent), sort_keys=True, allow_nan=False)
+            population = populations.setdefault(key, set())
+            population.add(index)
+            self.parents.append(population)
+
+    def select(self, leaf: _Leaf) -> tuple[list[object], list[_Leaf]]:
+        key = self.by_leaf.get(leaf)
+        if key is None:
+            _invalid("the child group is outside the declared selection.")
+        paths = self.groups[key]
+        if {path[1] for path in paths} != self.parents[cast(int, leaf[1])]:
+            _invalid(
+                "the selected child group is missing from at least one parent row."
+            )
+        return json.loads(key), paths
+
+    @cached_property
+    def partitions(self) -> list[_Partition]:
+        """Preserve selection order and every concrete source path per subtotal."""
+        prefix = 0 if self.binding.combine_groups else self.binding.rollup_prefix
+        assert prefix is not None
+        partitions: dict[str, _Partition] = {}
+        for paths in self.groups.values():
+            key, leaves = self.select(paths[0])
+            encoded_prefix = json.dumps(key[:prefix], sort_keys=True, allow_nan=False)
+            keys, operands = partitions.setdefault(encoded_prefix, ([], []))
+            keys.append(key)
+            operands.extend(leaves)
+        return list(partitions.values())
+
+    @cached_property
+    def partition_by_leaf(self) -> dict[_Leaf, _Partition]:
+        return {
+            leaf: partition for partition in self.partitions for leaf in partition[1]
+        }
+
+
+class QueryInputs:
+    """Decoded immutable evidence scoped to one calculation or atomic batch."""
+
+    def __init__(self) -> None:
+        self._snapshots: dict[str, object] = {}
+        self._children: dict[tuple[str, CalculationBinding], _ChildGroups] = {}
+
+    def payload(self, record: EvidenceRecord) -> Any:
+        if record.payload_json not in self._snapshots:
+            self._snapshots[record.payload_json] = record.payload()
+        return self._snapshots[record.payload_json]
+
+    def children(
+        self, record: EvidenceRecord, rows: list[Any], binding: CalculationBinding
+    ) -> _ChildGroups:
+        key = (record.payload_json, binding)
+        if key not in self._children:
+            self._children[key] = _ChildGroups(rows, binding)
+        return self._children[key]
 
 
 def expand_child_group_anchor(
@@ -239,6 +314,8 @@ def expand_child_group_anchor(
     store: EvidenceStore,
     task_id: str,
     binding: CalculationBinding,
+    *,
+    inputs: QueryInputs | None = None,
 ) -> list["CalculationOperand"]:
     """Resolve a single parent-row group anchor to exact evidenced child leaves."""
     from general_manager.chat.planned.calculations import CalculationOperand
@@ -269,7 +346,8 @@ def expand_child_group_anchor(
         )
     ):
         _invalid("a collection anchor requires linked query evidence.")
-    payload = record.payload()
+    inputs = inputs or QueryInputs()
+    payload = inputs.payload(record)
     rows = payload.get("data") if isinstance(payload, Mapping) else None
     if (
         not isinstance(rows, list)
@@ -282,8 +360,8 @@ def expand_child_group_anchor(
         if binding.combine_groups or binding.rollup_prefix is not None:
             return operands
         split = binding.value_path.index("*")
-        _, selected = _selected_child_group(
-            rows, binding, (*anchor.path, *binding.value_path[split + 1 :])
+        _, selected = inputs.children(record, rows, binding).select(
+            (*anchor.path, *binding.value_path[split + 1 :])
         )
         return [CalculationOperand(anchor.evidence_id, path) for path in selected]
     group = json.dumps(group_key(rows[index], binding), sort_keys=True)
@@ -311,22 +389,28 @@ def _compatible_share_sums(part: CalculationBinding, whole: CalculationBinding) 
 
 
 def _check_declared_share(
-    task: PlannedTask, requirement_id: str, part: CalculationBinding
+    task: PlannedTask, requirement_id: str, proposed: CalculationBinding
 ) -> None:
-    """Reject a doomed grouped sum before an immutable numerator assignment."""
+    """Check a share as soon as both sums are known, in either binding order."""
     declared = {req.requirement_id: req for req in task.requirements}
     for req in task.requirements:
         if req.operation != "percentage" or req.binding is None:
             continue
         sources = req.binding.source_requirement_ids
-        if len(sources) != 2 or sources[0] != requirement_id:
+        if len(sources) != 2 or requirement_id not in sources:
             continue
-        total = declared.get(sources[1])
-        if total is None or total.operation != "sum" or total.binding is None:
+        operands = [declared.get(key) for key in sources]
+        if any(item is None or item.operation != "sum" for item in operands):
             continue
-        whole = total.binding
+        part, whole = (
+            proposed if key == requirement_id else declared[key].binding
+            for key in sources
+        )
         if (
-            whole.value_path
+            part is not None
+            and part.group_by
+            and whole is not None
+            and whole.value_path
             and not whole.group_by
             and not _compatible_share_sums(part, whole)
         ):
@@ -400,6 +484,8 @@ def calculation_scope(
     store: EvidenceStore,
     task_id: str,
     binding: CalculationBinding,
+    *,
+    inputs: QueryInputs | None = None,
 ) -> dict[str, object]:
     if binding.cross_query is not None:
         from general_manager.chat.planned.cross_query import cross_query_scope
@@ -443,7 +529,8 @@ def calculation_scope(
             _invalid("a grouped reduction requires one complete query population.")
         record = records[0]
         assert record is not None
-        payload = record.payload()
+        inputs = inputs or QueryInputs()
+        payload = inputs.payload(record)
         rows = payload.get("data") if isinstance(payload, Mapping) else None
         if (
             not isinstance(rows, list)
@@ -491,23 +578,15 @@ def calculation_scope(
                     "bound operands must identify row values in the root query population."
                 )
             if has_child_group(binding):
+                children = inputs.children(record, rows, binding)
                 if binding.combine_groups or binding.rollup_prefix is not None:
-                    for partition_keys, partition_paths in grouped_rollup_paths(
-                        rows, binding
-                    ):
-                        if first_path in partition_paths:
-                            combined_groups, selected_paths = (
-                                partition_keys,
-                                partition_paths,
-                            )
-                            break
-                    else:
+                    partition = children.partition_by_leaf.get(first_path)
+                    if partition is None:
                         _invalid("the child group is outside the declared selection.")
+                    combined_groups, selected_paths = partition
                     group = []
                 else:
-                    group, selected_paths = _selected_child_group(
-                        rows, binding, first_path
-                    )
+                    group, selected_paths = children.select(first_path)
                 expected = set(selected_paths)
                 indices = sorted({cast(int, path[1]) for path in selected_paths})
             else:
@@ -538,6 +617,10 @@ def calculation_scope(
                 _invalid(
                     "operands must include every row of exactly one declared group, once."
                 )
+            # A matching path alone does not establish a numeric scalar. Never
+            # let the unbound calculator flatten a hidden second collection.
+            for path in expected:
+                _bound_value(rows[cast(int, path[1])], path[2:])
         units: list[object] = []
         if binding.unit_path is not None:
             if has_child_group(binding):
@@ -598,13 +681,19 @@ def calculation_scope(
         and len(scopes) == 2
         and scopes[0].get("group_by") != scopes[1].get("group_by")
     )
+    share_difference = (
+        operation == "difference"
+        and len(scopes) == 2
+        and all("percentage_sources" in item for item in scopes)
+    )
     for key in (
         "query_evidence_id",
         "query_call_identity",
         "value_path",
         *(() if selected_share else ("group_by",)),
         "utc_year_by",
-        "percentage_sources",
+        *(() if share_difference else ("percentage_sources",)),
+        "share_difference_sources",
         "unit",
         "population_complete",
         *(("conversion",) if any("conversion" in scope for scope in scopes) else ()),
@@ -624,6 +713,35 @@ def calculation_scope(
                 for item in scope[field]
             }.values()
         )
+    if share_difference:
+        # Distinct numerator groups are expected. The denominator must be
+        # the very same verified receipt, not just an equal numeric value.
+        shares = [item["percentage_sources"] for item in scopes]
+        if (
+            len(binding.source_requirement_ids) != 2
+            or any(
+                not store.is_linked_to(task_id, source, operand.evidence_id)
+                or operand.path != ("value",)
+                for source, operand in zip(
+                    binding.source_requirement_ids, operands, strict=True
+                )
+            )
+            or any(
+                record is None or record.payload().get("operation") != "percentage"
+                for record in records
+            )
+            or any(not isinstance(share, Mapping) for share in shares)
+            or any(
+                not shares[0].get(key) or shares[0][key] != shares[1].get(key)
+                for key in ("denominator", "denominator_paths", "unit")
+            )
+        ):
+            _invalid(
+                "A percentage-point difference requires two shares of the same total."
+            )
+        result.pop("percentage_sources")
+        result["share_difference_sources"] = shares
+        result["unit"] = "percentage points"
     if operation in ("ratio", "percentage"):
         result["unit"] = "ratio" if operation == "ratio" else "%"
     if operation == "multiply":
@@ -640,12 +758,15 @@ def validate_calculation_binding_evidence(
     requirement_id: str,
     binding: CalculationBinding,
     store: EvidenceStore,
+    *,
+    inputs: QueryInputs | None = None,
 ) -> None:
     """Reject inexecutable deferred bindings before their immutable assignment."""
     from general_manager.chat.planned.calculations import (
         CalculationError,
         CalculationOperand,
-        calculate,
+        _OperandResolver,
+        _calculate_with_resolver,
         calculate_evidence,
     )
 
@@ -768,31 +889,52 @@ def validate_calculation_binding_evidence(
                 # candidate with the actual ordered operation, without selecting
                 # a numerator or publishing any of the provisional results.
                 groups, totals = sources
-                if (
-                    len(totals) != 1
-                    or len(groups) != len(store.for_requirement(task.task_id, part))
-                    or totals != store.for_requirement(task.task_id, total)
-                ):
-                    _invalid("A group share requires matching sums and one total.")
-                denominator = CalculationOperand(totals[0].evidence_id, ("value",))
+                if len(groups) != len(store.for_requirement(task.task_id, part)) or len(
+                    totals
+                ) != len(store.for_requirement(task.task_id, total)):
+                    _invalid(
+                        "A group share requires matching sums and one total per query."
+                    )
+
+                def query_id(record: EvidenceRecord) -> str:
+                    scope = record.payload().get("scope")
+                    key = (
+                        scope.get("query_evidence_id")
+                        if isinstance(scope, Mapping)
+                        else None
+                    )
+                    if not isinstance(key, str) or not key:
+                        _invalid("A group share requires a population-verified sum.")
+                    return key
+
+                denominators: dict[str, CalculationOperand] = {}
+                for receipt in totals:
+                    key = query_id(receipt)
+                    if key in denominators:
+                        _invalid("A group share requires one total per query.")
+                    denominators[key] = CalculationOperand(
+                        receipt.evidence_id, ("value",)
+                    )
+                resolver = _OperandResolver(store, task.task_id, require_linked=True)
                 seen: set[tuple[str | int, ...]] = set()
                 for group in groups:
-                    result = calculate_evidence(
+                    key = query_id(group)
+                    if key not in denominators:
+                        _invalid("A group share requires a total from the same query.")
+                    result = _calculate_with_resolver(
                         "binding-validation",
-                        task.task_id,
                         "percentage",
                         [
                             CalculationOperand(group.evidence_id, ("value",)),
-                            denominator,
+                            denominators[key],
                         ],
-                        store,
-                        require_linked=True,
+                        resolver,
                         binding=binding,
                     )
                     paths = result.payload()["scope"]["leaf_paths"]
-                    if any(tuple(path) in seen for path in paths):
+                    if any((key, *path) in seen for path in paths):
                         _invalid("Group candidates must not repeat source rows.")
-                    seen.update(tuple(path) for path in paths)
+                    seen.update((key, *path) for path in paths)
                 return
         # Verify all linked predecessors without publishing a new calculation.
         # The sum is only a numeric/provenance probe, not the requested operation;
@@ -806,10 +948,20 @@ def validate_calculation_binding_evidence(
                 if record.kind == "calculation"
             }.values()
         ]
+        operation = "sum"
+        if (
+            requirement.operation == "difference"
+            and len(sources) == 2
+            and all(
+                len(items) == 1 and items[0].payload().get("operation") == "percentage"
+                for items in sources
+            )
+        ):
+            operation = "difference"
         calculate_evidence(
             "binding-validation",
             task.task_id,
-            "sum",
+            operation,
             operands,
             store,
             require_linked=True,
@@ -823,7 +975,10 @@ def validate_calculation_binding_evidence(
         if record.kind != "query":
             continue
         try:
-            payload = record.payload()
+            resolver = _OperandResolver(
+                store, task.task_id, require_linked=True, inputs=inputs
+            )
+            payload = resolver.inputs.payload(record)
             rows = payload.get("data") if isinstance(payload, Mapping) else None
             if not isinstance(rows, list):
                 _invalid("Binding requires a concrete root query population.")
@@ -838,36 +993,13 @@ def validate_calculation_binding_evidence(
                 return
             if not rows:
                 _invalid("A scalar reduction binding requires observed row values.")
-            if binding.selected_groups and has_child_group(binding):
-                for paths in selected_child_groups(rows, binding).values():
-                    for _, row_index, *leaf_suffix in paths:
-                        calculate(
-                            "sum",
-                            [
-                                _bound_value(
-                                    rows[cast(int, row_index)], tuple(leaf_suffix)
-                                )
-                            ],
-                        )
-            else:
-                relevant_rows = (
-                    [
-                        rows[index]
-                        for indices in selected_root_groups(rows, binding).values()
-                        for index in indices
-                    ]
-                    if binding.selected_groups
-                    else rows
-                )
-                for row in relevant_rows:
-                    for path in _bound_paths(row, binding.value_path):
-                        calculate("sum", [_bound_value(row, path)])
-            path_groups: Iterable[list[tuple[str | int, ...]]]
+            path_groups: Iterable[list[_Leaf]]
             if has_child_group(binding):
+                children = resolver.inputs.children(record, rows, binding)
                 path_groups = (
-                    [paths for _, paths in grouped_rollup_paths(rows, binding)]
+                    [paths for _, paths in children.partitions]
                     if binding.combine_groups or binding.rollup_prefix is not None
-                    else selected_child_groups(rows, binding).values()
+                    else children.groups.values()
                 )
             else:
                 path_groups = (
@@ -878,18 +1010,20 @@ def validate_calculation_binding_evidence(
                     ]
                     for indices in root_reduction_groups(rows, binding)
                 )
+            # Exercise the actual operation including precision and output
+            # bounds before the scheduler installs an immutable contract.
             for paths in path_groups:
-                calculation_scope(
+                _calculate_with_resolver(
+                    "binding-validation",
                     str(requirement.operation),
                     [CalculationOperand(record.evidence_id, path) for path in paths],
-                    store,
-                    task.task_id,
-                    binding,
+                    resolver,
+                    binding=binding,
                 )
         except CalculationError as exc:
             errors.append(str(exc))
         else:
-            if requirement.operation == "sum" and binding.group_by:
+            if requirement.operation == "sum":
                 _check_declared_share(task, requirement_id, binding)
             return
     _invalid(

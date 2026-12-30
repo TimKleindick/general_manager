@@ -145,20 +145,10 @@ def _complete_rows(payload: object) -> list[Any] | None:
 
 
 def _identity(record: EvidenceRecord, tool: str, manager: str) -> dict[str, Any]:
-    try:
-        call = json.loads(record.call_identity)
-        args = call["args"]
-        if (
-            call["name"] != tool
-            or args.get("manager") != manager
-            or record.provenance.get("tool") != tool
-            or record.provenance.get("manager") != manager
-            or canonical_call_identity(tool, args) != record.call_identity
-        ):
-            _reject()
-    except (KeyError, TypeError, ValueError):
+    args = record.manager_arguments(tool)
+    if args is None or args["manager"] != manager:
         _reject()
-    return dict(args)
+    return args
 
 
 def _schema(
