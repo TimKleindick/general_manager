@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from decimal import Decimal
 import re
+from typing import Literal
 
 from general_manager.chat.planned.catalog import ManagerCatalog
 from general_manager.chat.planned.evidence import EvidenceRecord
@@ -88,10 +89,10 @@ def _sign(match: re.Match[str]) -> str:
     return sign
 
 
-def _verbal_change(
+def _percentage_claim(
     match: re.Match[str], value: Decimal, bound: bool, previous_end: int
-) -> Decimal | None:
-    """Keep the stated direction and reject ambiguous or contradictory signs."""
+) -> tuple[Decimal, Literal["level", "change", "either"]]:
+    """Distinguish a measured level from a distance and preserve the sign."""
     prefix = match.string[max(previous_end, match.start() - 70) : match.start()]
     suffix = match.string[match.end() : match.end() + 72]
     # Formatting can surround a verb or the entire phrase. Keep offsets on
@@ -111,13 +112,21 @@ def _verbal_change(
         raise UnsupportedPercentage
     before = candidates[0] if candidates else None
     after = _CHANGE_WORDS.match(suffix)
-    if after and after["relation"] and _LEVEL_PREFIX.search(prefix):
-        return None
+    # "mit 72 % darunter" names the observed level. "72 % darunter" and
+    # "mit 72 % weniger" both describe the magnitude of a decrease.
+    if (
+        after
+        and _LEVEL_PREFIX.search(prefix)
+        and (
+            after["relation"] or after[0].strip().casefold() in {"darunter", "darüber"}
+        )
+    ):
+        return value, "level"
     # "auf 65 % gesunken" states a level, "um 65 % gesunken" a change.
     if re.search(r"\b(?:von|from)\s*$", prefix, re.I) and re.match(
         r"^\s+(?:auf|to)\b", suffix, re.I
     ):
-        return None
+        return value, "either"
     if amount:
         after = after or _CHANGE_AFTER.match(suffix)
     particle = (
@@ -132,8 +141,8 @@ def _verbal_change(
         if _CHANGE_LABEL.search(prefix):
             if bound or _NEGATED.search(prefix):
                 raise UnsupportedPercentage
-            return value
-        return None
+            return value, "change"
+        return value, "either"
     lower = bool(
         (before and before["lower"])
         or (particle and particle[1].casefold() == "ab")
@@ -156,7 +165,7 @@ def _verbal_change(
         or not value
     ):
         raise UnsupportedPercentage
-    return -value if lower else value
+    return (-value if lower else value), "change"
 
 
 def _numbers(text: str) -> Iterator[tuple[Decimal, bool, re.Match[str]]]:
@@ -224,7 +233,7 @@ def _reported(
     cited: frozenset[str],
     catalog: ManagerCatalog,
 ) -> tuple[bool, set[Decimal], set[Decimal]]:
-    values: set[Decimal] = set()
+    levels: set[Decimal] = set()
     changes: set[Decimal] = set()
     active = False
     for record in records:
@@ -232,7 +241,7 @@ def _reported(
         if record.kind == "calculation" and included:
             result = _computed(record)
             if result is not None:
-                values.add(result)
+                levels.add(result)
             continue
         if record.kind != "query":
             continue
@@ -252,10 +261,11 @@ def _reported(
                 change = path in entry.percentage_change_paths
                 number = _quantity(raw)
                 if included and number is not None:
-                    values.add(number)
                     if change:
                         changes.add(number)
-    return active, values, changes
+                    else:
+                        levels.add(number)
+    return active, levels, changes
 
 
 def only_unavailable_rates(
@@ -264,10 +274,10 @@ def only_unavailable_rates(
     """A checked field is present but no eligible result supplies a numeric rate."""
     if catalog is None:
         return False
-    active, values, _ = _reported(
+    active, levels, changes = _reported(
         records, frozenset(record.evidence_id for record in records), catalog
     )
-    return active and not values
+    return active and not (levels or changes)
 
 
 def verify_percentages(
@@ -286,17 +296,16 @@ def verify_percentages(
     """
     if catalog is None or not evidence_ids or not _PERCENT.search(answer):
         return
-    active, values, changes = _reported(records, frozenset(evidence_ids), catalog)
+    active, levels, changes = _reported(records, frozenset(evidence_ids), catalog)
     if not active:
         return
     bounds = _bounds(user_text, previous_user_texts)
+    witnesses = {"level": levels, "change": changes, "either": levels | changes}
     previous_end = 0
     for number, is_bound, match in _numbers(answer):
-        supported = values
-        signed = _verbal_change(match, number, is_bound, previous_end)
+        number, kind = _percentage_claim(match, number, is_bound, previous_end)
         previous_end = match.end()
-        if signed is not None:
-            number, supported = signed, changes
+        supported = witnesses[kind]
         if number in supported or (is_bound and (number == 100 or number in bounds)):
             continue
         tolerance = Decimal("0.5").scaleb(int(number.as_tuple().exponent))
