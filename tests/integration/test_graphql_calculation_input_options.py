@@ -34,7 +34,7 @@ class TestGraphQLCalculationInputOptions(GeneralManagerTransactionTestCase):
         class OptionalInputCalculation(GeneralManager):
             class Interface(CalculationInterface):
                 employee = Input(Employee, possible_values=lambda: Employee.all())
-                as_of = Input(date, required=False)
+                as_of = Input(date, required=False, description="Reference date.")
 
         class MinValueCalculation(GeneralManager):
             class Interface(CalculationInterface):
@@ -55,6 +55,7 @@ class TestGraphQLCalculationInputOptions(GeneralManagerTransactionTestCase):
         class DateRangeCalculation(GeneralManager):
             class Interface(CalculationInterface):
                 as_of = Input.date_range(
+                    description="Included planning day.",
                     start=date(2024, 1, 1),
                     end=date(2024, 1, 31),
                 )
@@ -193,6 +194,28 @@ class TestGraphQLCalculationInputOptions(GeneralManagerTransactionTestCase):
         self.assertResponseHasErrors(response)
         errors = response.json()["errors"]
         self.assertTrue(any(text in error["message"] for error in errors), errors)
+
+    def test_authored_input_descriptions_reach_constructor_filters_and_outputs(
+        self,
+    ) -> None:
+        from graphql import get_named_type
+        from general_manager.api.graphql import GraphQL
+
+        roots = GraphQL.get_schema().graphql_schema.query_type.fields
+        for name, description in (
+            ("dateRangeCalculation", "Included planning day."),
+            ("optionalInputCalculation", "Reference date."),
+        ):
+            with self.subTest(name=name):
+                root = roots[name]
+                self.assertEqual(root.args["asOf"].description, description)
+                self.assertEqual(
+                    get_named_type(root.type).fields["asOf"].description, description
+                )
+                field = roots[name + "List"].args["filter"]
+                self.assertEqual(
+                    get_named_type(field.type).fields["asOf"].description, description
+                )
 
     def test_optional_input_is_nullable_in_graphql_queries(self) -> None:
         query = """

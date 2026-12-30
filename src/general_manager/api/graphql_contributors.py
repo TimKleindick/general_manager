@@ -329,6 +329,31 @@ class ContributorAuthorization:
             )
         return self.ordinary_path(target, "__".join(rest))
 
+    def public_reference_id(
+        self, instance: GeneralManager, field: str, relation: str
+    ) -> bool:
+        """Certify a fresh native FK projection without materializing its target."""
+        from general_manager.cache.cache_tracker import DependencyTracker
+        from general_manager.cache.run_context import current_calculation_run_context
+        from general_manager.api.graphql_resolvers import (
+            relation_id_alias_target_fields,
+        )
+
+        # A previously materialized target can carry stricter instance permissions.
+        # Dated lookups and dependency tracking also require the real target read.
+        if (
+            current_calculation_run_context() is not None
+            or DependencyTracker.is_active()
+            or self.structures.for_instance(instance) is None
+            or instance._effective_search_date is not None
+            or relation in instance._attribute_value_cache
+            or relation in vars(instance)
+            or field in vars(instance)
+            or not relation_id_alias_target_fields(instance.Interface, relation)
+        ):
+            return False
+        return self.ordinary_path(type(instance), field)
+
     def path(self, instance: GeneralManager, path: str) -> tuple[bool, Domains]:
         """Return availability and authorized plural domains for one operand."""
         return self._walk(instance, tuple(path.split("__")), "")

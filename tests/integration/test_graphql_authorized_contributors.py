@@ -690,6 +690,36 @@ class TestAuthorizedContributors(GeneralManagerTransactionTestCase):
                 )
                 assert [row.parent.name for row in result["items"]] == [expected]
 
+    def test_public_reference_ids_do_not_load_each_distinct_parent(self) -> None:
+        parents = [self.parent(f"item {i}") for i in range(5)]
+        expected = {str(self.child(item).pk): str(item.id) for item in parents}
+        schema = graphene.Schema(query=GraphQL._query_class)
+        with (
+            patch.object(self.Child.Permission, "__read__", ["public"]),
+            CaptureQueriesContext(connection) as queries,
+        ):
+            result = schema.execute(
+                "{ contributorChildList { items { id parentId } pageInfo { totalCount } } }",
+                context_value=self.info.context,
+            )
+        assert result.errors is None, result.errors
+        rows = result.data["contributorChildList"]["items"]
+        assert {row["id"]: row["parentId"] for row in rows} == expected
+        assert len(queries) == 1
+
+    def test_public_reference_checks_existing_target_instance_override(self) -> None:
+        class Denied(OverrideManagerPermission):
+            __read__: ClassVar[list[str]] = ["denyAll"]
+
+        child = self.Child(id=self.child(self.parent("private")).pk)
+        resolve = create_normal_resolver("parent_id")
+        with (
+            CalculationRunContext(),
+            patch.object(self.Child.Permission, "__read__", ["public"]),
+        ):
+            child.parent.Permission = Denied
+            assert resolve(child, self.info) is None
+
     def test_selected_native_reference_requires_readable_row_and_identity(self):
         allowed = self.parent("visible", allow_secret=True)
         denied = self.parent("restricted", allow_secret=False)
