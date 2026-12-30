@@ -942,6 +942,19 @@ def test_stage_observation_and_error_usage_are_accounted_once(
     assert caught.value.attempt_usages == (TokenUsage(7, 11),) * attempts
 
 
+def _expire_stage_after(monkeypatch, executor, observed):
+    """Expire the scheduler's wait at the intended point in the provider stream."""
+    wait = asyncio.wait
+
+    async def wait_for_stage(tasks, *, timeout, return_when):
+        # The real-time guard only bounds a missing signal on a broken run.
+        await asyncio.wait_for(observed.wait(), timeout=min(timeout, 5.0))
+        executor.deadline = executor.clock()
+        return await wait(tasks, timeout=0, return_when=return_when)
+
+    monkeypatch.setattr(asyncio, "wait", wait_for_stage)
+
+
 @pytest.mark.parametrize("ending", ["stage_timeout", "cleanup_failure", "success"])
 def test_executor_observation_survives_own_stage_cancel_and_is_accounted_once(
     monkeypatch, ending
@@ -959,6 +972,7 @@ def test_executor_observation_survives_own_stage_cancel_and_is_accounted_once(
                 yield TextChunkEvent('{"action":"block","reason":"manager_unresolved"}')
                 yield DoneEvent(TokenUsage(7, 11))
                 if ending == "stage_timeout":
+                    observed.set()
                     await asyncio.Event().wait()
                 elif ending == "cleanup_failure":
                     raise OSError()
@@ -974,11 +988,12 @@ def test_executor_observation_survives_own_stage_cancel_and_is_accounted_once(
         enforce_rate_limit=lambda *_args, **kwargs: accounted.append(kwargs),
     )
 
+    observed = asyncio.Event()
+
     async def check():
         runtime = executor.runtimes["task_1"]
         if ending == "stage_timeout":
-            executor.clock = asyncio.get_running_loop().time
-            executor.deadline = executor.clock() + 0.05
+            _expire_stage_after(monkeypatch, executor, observed)
             await executor.run()
             assert runtime.reason == "deadline_exceeded"
         else:
@@ -1030,8 +1045,7 @@ def test_executor_stage_cancel_settles_one_already_observed_quota_dispatch(monke
         executor.callbacks = replace(
             executor.callbacks, enforce_rate_limit=quota, run_sync=queued
         )
-        executor.clock = asyncio.get_running_loop().time
-        executor.deadline = executor.clock() + 0.05
+        _expire_stage_after(monkeypatch, executor, waiting)
         await executor.run()
         assert waiting.is_set() and closed.is_set()
         assert executor.runtimes["task_1"].reason == "deadline_exceeded"
