@@ -439,3 +439,52 @@ class TestGraphQLDelegatedParentPermissions(GeneralManagerTransactionTestCase):
                                 pk=child.id
                             )
                             self.assertEqual(row.parent_id, "retained")
+
+    def test_lazy_relation_field_type_preserves_parent_permissions(self):
+        """Read planning must resolve app-qualified ORM FK references to managers."""
+        from unittest.mock import patch
+
+        model = self.Child.Interface._model
+        field = model._meta.get_field("parent")
+        with patch.object(
+            field, "related_model", self.Parent.Interface._model._meta.label
+        ):
+            self.assertIs(self.Child.Interface.get_field_type("parent"), self.Parent)
+            with patch.object(self.Parent.Permission, "__read__", ["isAdmin"]):
+                permission = self.Child.Permission(self.Child, self.user.id)
+                plan = permission.get_read_permission_plan()
+                self.assertEqual(plan.decision, "deny_all")
+            with patch.object(
+                self.Parent.Permission, "__read__", ["matches:allowed:True"]
+            ):
+                permission = self.Child.Permission(self.Child, self.user.id)
+                plan = permission.get_read_permission_plan()
+                self.assertNotEqual(plan.decision, "allow_all")
+                self.assertTrue(plan.requires_instance_check)
+
+    def test_unresolved_or_unmanaged_parent_never_reuses_cached_permission_type(self):
+        """A missing manager binding must not acquire a different model's read plan."""
+        from unittest.mock import patch
+
+        interface = self.Child.Interface
+        field = interface._model._meta.get_field("parent")
+        with patch.object(
+            field, "related_model", self.Parent.Interface._model._meta.label
+        ):
+            self.assertIs(interface.get_field_type("parent"), self.Parent)
+        for label in ("missing.UnknownParent", "auth.User"):
+            with self.subTest(label=label), patch.object(field, "related_model", label):
+                self.assertIs(interface.get_field_type("parent"), models.ForeignKey)
+
+    def test_lazy_local_and_self_references_resolve_on_the_declaring_model(self):
+        """Resolve unqualified foreign keys just as the ORM descriptor builder does."""
+        from unittest.mock import patch
+
+        interface = self.Child.Interface
+        field = interface._model._meta.get_field("parent")
+        for label, manager in (
+            (self.Parent.Interface._model._meta.object_name, self.Parent),
+            ("self", self.Child),
+        ):
+            with self.subTest(label=label), patch.object(field, "related_model", label):
+                self.assertIs(interface.get_field_type("parent"), manager)

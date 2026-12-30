@@ -20,6 +20,7 @@ from general_manager.bootstrap import (
     install_startup_hook_runner,
     register_system_checks,
     initialize_general_manager_classes,
+    _refresh_resolved_relations,
     check_permission_class,
     handle_remote_api,
     handle_graph_ql,
@@ -172,6 +173,7 @@ class GeneralmanagerConfig(AppConfig):
         register_upload_checks()
         register_search_checks()
         _autoload_app_managers_modules()
+        _refresh_resolved_relations(django_apps.get_models(include_auto_created=True))
         self.initialize_general_manager_classes(
             GeneralManagerMeta.pending_attribute_initialization,
             GeneralManagerMeta.all_classes,
