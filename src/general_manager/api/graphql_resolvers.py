@@ -1761,11 +1761,13 @@ def create_normal_resolver(
                         ContributorAuthorization,
                     )
 
-                    allowed, _ = ContributorAuthorization(info).path(
-                        current, field_name
-                    )
-                    if not allowed or getattr(current, relation) is None:
-                        return None
+                    authorization = ContributorAuthorization(info)
+                    if not authorization.public_reference_id(
+                        current, field_name, relation
+                    ):
+                        allowed, _ = authorization.path(current, field_name)
+                        if not allowed or getattr(current, relation) is None:
+                            return None
             value = project_grouped_field_value(
                 cast(GeneralManager, current),
                 field_name,

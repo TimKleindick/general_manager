@@ -135,6 +135,7 @@ from general_manager.api.graphql_resolvers import (
     can_read_instance_for_user as _can_read_instance_for_user_fn,
     authorize_singular_manager_output,
     is_non_null_primary_key_type,
+    relation_id_alias_field,
     can_read_class_for_user as _can_read_class_for_user_fn,
     create_measurement_resolver as _create_measurement_resolver_fn,
     create_normal_resolver as _create_normal_resolver_fn,
@@ -2179,7 +2180,11 @@ class GraphQL:
         for field_name, field in fields.items():
             if field_name.startswith("resolve_"):
                 continue
-            if field_name.endswith("_groups"):
+            if (
+                field_name.endswith("_groups")
+                and field_name not in attrs
+                and field_name not in props
+            ):
                 summary = (
                     "Grouped results from related records represented by this group."
                 )
@@ -2204,6 +2209,14 @@ class GraphQL:
                     )
                 elif field_name == "id":
                     summary = "The record ID when used as a group key; otherwise null."
+                elif (
+                    relation_id_alias_field(general_manager_class, field_name)
+                    is not None
+                ):
+                    summary = (
+                        "The grouping key when selected, otherwise the common non-null "
+                        "related ID or null if absent or inconsistent."
+                    )
                 elif safe_issubclass(value_type, (GeneralManager, Bucket)):
                     summary = "Related records represented by the group, with identical records combined."
                 elif safe_issubclass(value_type, bool):
