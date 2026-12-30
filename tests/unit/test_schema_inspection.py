@@ -300,7 +300,10 @@ def test_non_enumerable_relation_preserves_query_witness(exposed_schema, monkeyp
     )
     contract.clear_contract_cache()
 
+    from general_manager.chat.schema_index import find_exposed_path
+
     assert "Other" not in contract.compact_index()
+    assert find_exposed_path("Part", "Other") == ["other"]
     witness = capture_query_schema_witness("Part")
     assert set(witness) == {"Part", "Other"}
     related = inspect_manager_schema("Other")
@@ -311,3 +314,31 @@ def test_non_enumerable_relation_preserves_query_witness(exposed_schema, monkeyp
     contract.clear_contract_cache()
     assert set(capture_query_schema_witness("Part")) == {"Part"}
     assert contract.manager_schema("Other") is None
+
+
+def test_private_wrappers_do_not_hide_or_publish_related_only_targets(exposed_schema):
+    from graphql import GraphQLField, GraphQLObjectType, GraphQLNonNull
+
+    from general_manager.chat.schema_index import find_exposed_path
+
+    schema, target = exposed_schema
+    schema.query_type.fields.pop("otherList")
+    fields = schema.get_type("Part").fields
+    related = fields.pop("other")
+    details = GraphQLObjectType(
+        "Details",
+        lambda: {"cycle": GraphQLField(details), "estimate": related},
+    )
+    schema.type_map["Details"] = details
+    fields["details"] = GraphQLField(GraphQLNonNull(details))
+    contract.clear_contract_cache()
+
+    assert set(contract.compact_index()) == {"Part"}
+    assert contract.manager_schema("Part")["types"]["Other"]["kind"] == "reference"
+    assert inspect_manager_schema("Other")["roots"] == []
+    assert find_exposed_path("Part", "Other") == ["details", "estimate"]
+    assert find_exposed_path("Other", "Part") is None
+    target.chat_exposed = False
+    contract.clear_contract_cache()
+    assert contract.manager_schema("Other") is None
+    assert find_exposed_path("Part", "Other") is None

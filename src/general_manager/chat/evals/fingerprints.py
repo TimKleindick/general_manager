@@ -60,14 +60,40 @@ def build_native_prompt_contract() -> dict[str, Any]:
             )
             for choices, definitions, correction in product((False, True), repeat=3)
         ),
-        "executor": tuple(
-            scheduler._executor_instruction(
-                deferred=deferred, pending_schemas=pending_schemas
-            )
-            for deferred, pending_schemas in product((False, True), repeat=2)
+        "read_selection": tuple(
+            planner._selection_instruction(clarify=clarify, followup=followup)
+            for clarify, followup in product((False, True), repeat=2)
+        ),
+        "executor": (
+            *(
+                scheduler._executor_instruction(
+                    deferred=deferred,
+                    pending_schemas=pending_schemas,
+                    schema_reference=reference,
+                )
+                for deferred, pending_schemas, reference in product(
+                    (False, True), repeat=3
+                )
+            ),
+            scheduler._READ_REVIEW_INSTRUCTION,
         ),
         "synthesis": synthesis._SYNTHESIS_INSTRUCTION,
         "synthesis_format_repair": synthesis._FORMAT_REPAIR,
+        "synthesis_guidance": (
+            synthesis._SEARCH_SCOPE_GUIDANCE,
+            synthesis._EMPTY_SCOPE_GUIDANCE,
+            synthesis._NULL_SCOPE_GUIDANCE,
+            synthesis._UNRESOLVED_GUIDANCE,
+            synthesis._RATE_BASIS_GUIDANCE,
+            synthesis._UNAVAILABLE_RATE_GUIDANCE,
+            synthesis._SIGNED_RATE_GUIDANCE,
+            synthesis._LEVEL_RATE_GUIDANCE,
+            synthesis._ANSWER_GUIDANCE,
+            synthesis._UNAVAILABLE_SOURCE_GUIDANCE,
+            synthesis._SUM_GUIDANCE,
+            synthesis._MASS_GUIDANCE,
+            synthesis._DATA_ANSWER_GUIDANCE,
+        ),
         "schema_transport": {
             schema_projection.VERSION: schema_projection.INSTRUCTION,
             schema_projection.REFERENCE_VERSION: schema_projection.REFERENCE_INSTRUCTION,

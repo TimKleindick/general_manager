@@ -15,7 +15,8 @@ class UnsupportedPercentage(ValueError):
 
 
 _PERCENT = re.compile(
-    r"(?<![\d.,])([+\-\u2212]?\d{1,15}(?:[.,]\d{1,12})?)"
+    r"(?<![\d.,])(?:(?P<sign>[+\-\u2212])[^\S\n]*[*_]{0,2})?"
+    r"(?P<number>\d{1,15}(?:[.,]\d{1,12})?)"
     r"(?:\*{1,2}|__)?\s*[-\u2010\u2011]?(?:%|Prozent\b|percent\b)",
     re.IGNORECASE,
 )
@@ -44,29 +45,113 @@ _CHANGE_WORDS = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+_CHANGE_BEFORE = re.compile(
+    r"\b(?:"
+    r"(?P<lower>sank|sinkt|fiel|fällt|zurückging|rückläufig|verringerte?|reduzierte?|"
+    r"(?:rückgang|abnahme|rückgangsrate|minderung|minus)(?:\s+von)?|"
+    r"decrease[ds]?|decline[ds]?|fell|dropped|down)"
+    r"|(?P<higher>stieg|steigt|wuchs|wächst|erhöhte?|"
+    r"(?:zunahme|anstieg|zuwachs|steigerung|plus)(?:\s+von)?|"
+    r"increase[ds]?|rose|grew|growth|up)"
+    r")\b(?:\s+(?:nicht|not))?(?:\s+of)?[:\s]*",
+    re.IGNORECASE,
+)
+_CHANGE_AFTER = re.compile(
+    r"^\s+(?:(?P<lower>gesunken|gefallen|gesenkt|abgenommen|zurückgegangen|"
+    r"zurück|reduziert|geschrumpft)|"
+    r"(?P<higher>gestiegen|angestiegen|erhöht|zugenommen|gewachsen))\b",
+    re.IGNORECASE,
+)
+_APPROXIMATION = re.compile(
+    r"\b(?:rund|etwa|ca\.?|circa|knapp|ungefähr|annähernd|about|approximately|roughly)\s+$",
+    re.IGNORECASE,
+)
+_AMOUNT = re.compile(r"\b(?:um|by)\s*$", re.IGNORECASE)
+_CHANGE_LABEL = re.compile(
+    r"\b(?:veränderung|änderung|abweichung|differenz|change|difference|delta)"
+    r"(?:\s+(?:beträgt|von|is|of))?[:\s]*$",
+    re.IGNORECASE,
+)
 _LEVEL_PREFIX = re.compile(r"\b(?:bei|mit|at|with)\s*[*_]*$", re.IGNORECASE)
 _NEGATED = re.compile(
     r"\b(?:nicht|kein\w*|weder|not|never|no)\b[^.!?;\n]{0,62}$", re.IGNORECASE
 )
 
 
-def _verbal_change(match: re.Match[str], value: Decimal, bound: bool) -> Decimal | None:
+def _sign(match: re.Match[str]) -> str:
+    """Preserve spaced and formatted signs, excluding Markdown list markers."""
+    sign = match["sign"] or ""
+    if sign in ("+", "-") and match[0][1].isspace():
+        line_start = match.string.rfind("\n", 0, match.start()) + 1
+        if not match.string[line_start : match.start()].strip():
+            return ""
+    return sign
+
+
+def _verbal_change(
+    match: re.Match[str], value: Decimal, bound: bool, previous_end: int
+) -> Decimal | None:
     """Keep the stated direction and reject ambiguous or contradictory signs."""
-    prefix = match.string[max(0, match.start() - 70) : match.start()]
+    prefix = match.string[max(previous_end, match.start() - 70) : match.start()]
     suffix = match.string[match.end() : match.end() + 72]
-    words = _CHANGE_WORDS.match(suffix)
-    if not words or _LEVEL_PREFIX.search(prefix):
+    # Formatting can surround a verb or the entire phrase. Keep offsets on
+    # the original text for sign and list handling.
+    prefix = _APPROXIMATION.sub("", prefix.replace("*", "").replace("_", ""))
+    suffix = suffix.replace("*", "").replace("_", "")
+    # In "sank die Menge um ...", the subject may intervene. Never cross
+    # a clause or use an earlier percentage to infer this direction.
+    clause = re.split(r"[.!?;,\n%]", prefix)[-1]
+    amount = _AMOUNT.search(clause)
+    candidates = [
+        word
+        for word in _CHANGE_BEFORE.finditer(clause)
+        if amount or word.end() == len(clause)
+    ]
+    if len(candidates) > 1:
+        raise UnsupportedPercentage
+    before = candidates[0] if candidates else None
+    after = _CHANGE_WORDS.match(suffix)
+    if after and after["relation"] and _LEVEL_PREFIX.search(prefix):
         return None
-    lower = words["lower"] or (words["relation"] or "").casefold() in {
-        "unter",
-        "unterhalb",
-        "below",
-    }
+    # "auf 65 % gesunken" states a level, "um 65 % gesunken" a change.
+    if re.search(r"\b(?:von|from)\s*$", prefix, re.I) and re.match(
+        r"^\s+(?:auf|to)\b", suffix, re.I
+    ):
+        return None
+    if amount:
+        after = after or _CHANGE_AFTER.match(suffix)
+    particle = (
+        re.match(r"^\s+(ab|zu)\b", suffix, re.I)
+        if amount and re.search(r"\b(?:nahm|nimmt|nehmen|nahmen)\b", clause, re.I)
+        else None
+    )
+    if not before and not after and not particle:
+        if amount:
+            # Missing direction is not evidence for a positive change.
+            raise UnsupportedPercentage
+        if _CHANGE_LABEL.search(prefix):
+            if bound or _NEGATED.search(prefix):
+                raise UnsupportedPercentage
+            return value
+        return None
+    lower = bool(
+        (before and before["lower"])
+        or (particle and particle[1].casefold() == "ab")
+        or (
+            after
+            and (
+                after["lower"]
+                or (after.groupdict().get("relation") or "").casefold()
+                in {"unter", "unterhalb", "below"}
+            )
+        )
+    )
     if (
         bound
+        or (before and (after or particle))
         or _NEGATED.search(prefix)
-        or match[1][0] in "-\u2212"
-        or (lower and match[1].startswith("+"))
+        or _sign(match) in ("-", "\u2212")
+        or (lower and _sign(match) == "+")
         or re.search(r"[+\-\u2212]\s*[*_]*$", prefix)
         or not value
     ):
@@ -76,7 +161,9 @@ def _verbal_change(match: re.Match[str], value: Decimal, bound: bool) -> Decimal
 
 def _numbers(text: str) -> Iterator[tuple[Decimal, bool, re.Match[str]]]:
     for match in _PERCENT.finditer(text):
-        value = Decimal(match[1].replace(",", ".").replace("\u2212", "-"))
+        value = Decimal(match["number"].replace(",", "."))
+        if _sign(match) in ("-", "\u2212"):
+            value = -value
         prefix = text[max(0, match.start() - 36) : match.start()]
         suffix = text[match.end() : match.end() + 36]
         yield value, bool(_BOUND.search(prefix) or _BOUND_AFTER.match(suffix)), match
@@ -136,9 +223,9 @@ def _reported(
     records: Sequence[EvidenceRecord],
     cited: frozenset[str],
     catalog: ManagerCatalog,
-) -> tuple[bool, set[Decimal], set[Decimal] | None]:
+) -> tuple[bool, set[Decimal], set[Decimal]]:
     values: set[Decimal] = set()
-    changes: set[Decimal] | None = None
+    changes: set[Decimal] = set()
     active = False
     for record in records:
         included = record.evidence_id in cited
@@ -163,12 +250,10 @@ def _reported(
             for raw in _values(rows, ("*", *path)):
                 active = True
                 change = path in entry.percentage_change_paths
-                if change and changes is None:
-                    changes = set()
                 number = _quantity(raw)
                 if included and number is not None:
                     values.add(number)
-                    if change and changes is not None:
+                    if change:
                         changes.add(number)
     return active, values, changes
 
@@ -205,12 +290,13 @@ def verify_percentages(
     if not active:
         return
     bounds = _bounds(user_text, previous_user_texts)
+    previous_end = 0
     for number, is_bound, match in _numbers(answer):
         supported = values
-        if changes is not None:
-            signed = _verbal_change(match, number, is_bound)
-            if signed is not None:
-                number, supported = signed, changes
+        signed = _verbal_change(match, number, is_bound, previous_end)
+        previous_end = match.end()
+        if signed is not None:
+            number, supported = signed, changes
         if number in supported or (is_bound and (number == 100 or number in bounds)):
             continue
         tolerance = Decimal("0.5").scaleb(int(number.as_tuple().exponent))

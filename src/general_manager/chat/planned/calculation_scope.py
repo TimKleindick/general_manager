@@ -702,7 +702,20 @@ def calculation_scope(
             _invalid("derived operands have incompatible populations, fields or units.")
     if selected_share:
         return _selected_percentage_scope(operands, store, task_id, binding, scopes)
+    # Share receipts describe the direct operands of a single operation.
+    # A new calculation inherits its population, never the old fraction.
     result = dict(scopes[0])
+    result.pop("percentage_sources", None)
+    result.pop("share_difference_sources", None)
+    if not share_difference and any(
+        "percentage_sources" in item or item.get("derived_from_share")
+        for item in scopes
+    ):
+        # Two transformed shares no longer have direct receipts. Removing
+        # both receipts must not silently enable an ordinary subtraction.
+        if operation == "difference" and result.get("unit") == "%":
+            _invalid("A percentage-point difference requires two direct shares.")
+        result["derived_from_share"] = True
     # Scope records source membership, while operands preserve arithmetic multiplicity.
     # Shared ancestors must not double their metadata at every derivation depth.
     for field in ("groups", "leaf_paths"):
@@ -739,7 +752,6 @@ def calculation_scope(
             _invalid(
                 "A percentage-point difference requires two shares of the same total."
             )
-        result.pop("percentage_sources")
         result["share_difference_sources"] = shares
         result["unit"] = "percentage points"
     if operation in ("ratio", "percentage"):

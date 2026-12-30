@@ -54,7 +54,8 @@ def test_unrelated_or_misbound_queries_get_no_additional_rule():
     ("rate", "draft", "acceptable"),
     [
         (None, "Kein Wert, auch keine 0 %.", "Eine Quote ist nicht ausgewiesen."),
-        (-12.5, "12,5 % weniger.", "Veränderung \u221212,5 %."),
+        # This fixture declares a percentage level, with no change field.
+        (-12.5, "12,5 % weniger.", "Quote \u221212,5 %."),
         (41, "Heute 41 %, zuvor 73 %.", "Im aktuellen Zeitraum 41 %."),
     ],
 )

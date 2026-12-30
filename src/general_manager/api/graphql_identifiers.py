@@ -84,6 +84,7 @@ def is_non_null_primary_key_output(
         pk is None
         or pk not in model._meta.concrete_fields
         or pk.attname != name
+        or pk.is_relation
         or pk.null
     ):
         return False

@@ -306,7 +306,10 @@ def check_comparison(
 
     row = page(value=level)
     data = row.payload()
-    data["data"][0]["loads"][0]["rate"] = change
+    rates = change if isinstance(change, tuple) else (change,)
+    loads = data["data"][0]["loads"]
+    loads[0]["rate"] = rates[0]
+    loads.extend({"rate": rate} for rate in rates[1:])
     record = EvidenceRecord.create(
         "q",
         "visible",
@@ -466,3 +469,131 @@ def test_a_decrease_needs_one_direction_and_preserves_auditable_model_text():
             second = str(_SynthesisProvider.calls[-1])
             assert "unsupported_reported_percentage" in second
             assert original not in second
+
+
+@pytest.mark.parametrize(
+    ("text", "direction"),
+    [
+        ("Die Menge sank um 6,25 %.", -1),
+        ("Die Menge stieg um 6,25 %.", 1),
+        ("Die Menge sank um rund 6,25 %.", -1),
+        ("2025 sank die Menge um 6,25 %.", -1),
+        ("Die Menge fiel im Vergleich zum Vorjahr um 6,25 %.", -1),
+        ("Die Menge verringerte sich um 6,25 %.", -1),
+        ("Im März erhöhte sich die Menge um 6,25 %.", 1),
+        ("Die Menge **sank** um 6,25 %.", -1),
+        ("Die Menge ist um 6,25 % gesunken.", -1),
+        ("Die Menge ist um **6,25 %** gestiegen.", 1),
+        ("Die Menge ging um 6,25 % zurück.", -1),
+        ("Die Menge hat um 6,25 % abgenommen.", -1),
+        ("Die Menge nahm um etwa 6,25 % zu.", 1),
+        ("Sales fell by about 6.25%.", -1),
+        ("Die Menge liegt rund 6,25 % unter Plan.", -1),
+        ("Rückgang um **6,25 Prozent**.", -1),
+        ("Abnahme von 6,25 Prozent.", -1),
+        ("A decrease of 6.25 percent.", -1),
+        ("Sales increased by 6.25%.", 1),
+        ("Veränderung \u2212 6,25 %.", -1),
+        ("Veränderung \u2212**6,25 %**.", -1),
+        ("Veränderung - 6,25 %.", -1),
+        ("Die Menge lag 6,25 % unter dem Vorjahreswert.", -1),
+    ],
+)
+def test_direction_applies_before_and_after_the_number(text, direction):
+    from general_manager.chat.planned.reported_percentages import UnsupportedPercentage
+
+    check_comparison(text, change=direction * 6.25)
+    with pytest.raises(UnsupportedPercentage):
+        check_comparison(text, change=-direction * 6.25)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Die Auslastung war 72 % niedriger.",
+        "Die Auslastung war 72 % höher.",
+        "Die Auslastung sank um 72 %.",
+        "Die Auslastung stieg um 72 %.",
+        "Die Auslastung ist um 72 % gesunken.",
+        "Die Auslastung hat um 72 % zugenommen.",
+        "Die Auslastung ging um circa 72 % zurück.",
+        "Im Vorjahr sank die Auslastung um 72 %.",
+        "Veränderung: +72 %.",
+        "Die Menge änderte sich um 72 %.",
+    ],
+)
+def test_a_level_alone_cannot_witness_a_relative_change(text):
+    assert (
+        run([text, "Auslastung 72 %."], [page(value=72)]).answer == "Auslastung 72 %."
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Die Menge sank um +8,13 %.",
+        "Die Menge stieg um \u2212 8,13 %.",
+        "Die Menge stieg nicht um 8,13 %.",
+        "Die Menge sank um 8,13 % mehr als zuvor.",
+        "Die Menge bewegte sich um 8,13 %.",
+        "Die Menge sank oder stieg um 8,13 %.",
+    ],
+)
+def test_ambiguous_or_negated_change_is_not_confirmed_by_matching_magnitude(text):
+    from general_manager.chat.planned.reported_percentages import UnsupportedPercentage
+
+    with pytest.raises(UnsupportedPercentage):
+        check_comparison(text, change="8.125")
+
+
+def test_levels_and_markdown_lists_preserve_unsigned_observations():
+    for text in (
+        "- **72 %**",
+        "Die Quote liegt bei 72 % unter der Grenze.",
+        "Die Quote sank auf 72 %.",
+    ):
+        assert run([text], [page(value=72)]).answer == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Die Auslastung sank von 72 % auf 65 %.",
+        "Die Auslastung stieg von 65 % auf 72 %.",
+        "Die Auslastung ist von 72 % auf **65 %** gesunken.",
+        "Die Quote ist auf 72 % gestiegen.",
+        "Sales fell from 72% to 65%.",
+    ],
+)
+def test_level_transitions_are_separate_observations(text):
+    records = [page(value=72), page("q2", value=65)]
+    assert run([text], records, ids=("q", "q2")).answer == text
+
+
+@pytest.mark.parametrize("unit", ("%", "Prozent", "percent"))
+@pytest.mark.parametrize(
+    "second", ("stieg um 7 {unit}", "nahm anschließend um 7 {unit} zu")
+)
+def test_each_percentage_has_its_own_clause(unit, second):
+    from general_manager.chat.planned.reported_percentages import UnsupportedPercentage
+
+    text = f"Die Menge sank um 6 {unit} und " + second.format(unit=unit) + "."
+    check_comparison(text, change=(-6, 7))
+    with pytest.raises(UnsupportedPercentage):
+        check_comparison(text, change=(-6, -7))
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("Veränderung \u221212,5 %.", -12.5),
+        ("Veränderung +12,5 %.", 12.5),
+        ("Veränderung 0 %.", 0),
+    ],
+)
+def test_signed_change_label_requires_a_change_receipt(text, value):
+    from general_manager.chat.planned.reported_percentages import UnsupportedPercentage
+
+    with pytest.raises(UnsupportedPercentage):
+        check_comparison(text, change=None, level=value)
+    check_comparison(text, change=value, level=None)

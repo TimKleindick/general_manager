@@ -376,6 +376,9 @@ class ChatConsumer(_ChatConsumerBase):
         try:
             if not await self._admit_chat_action():
                 return
+            if self.conversation is not None and self.conversation.is_expired():
+                self._history_cache = []
+                self.conversation = None
             if self.conversation is None:
                 self.conversation = await self._get_persistent_conversation()
             rate_limit_result = await sync_to_async(enforce_chat_rate_limit)(self.scope)

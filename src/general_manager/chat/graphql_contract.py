@@ -414,19 +414,23 @@ def _build_index(
     return dict(sorted(index.items()))
 
 
-def _compiled_index_view() -> Mapping[str, Mapping[str, Any]]:
-    """Internal readers share one immutable, exposure-filtered generation."""
+def _compiled_index_view(
+    *, list_roots_only: bool = False
+) -> Mapping[str, Mapping[str, Any]]:
+    """Use a single immutable generation for discovery or relation traversal."""
     schema = getattr(GraphQL.get_schema(), "graphql_schema", None)
-    return (
-        compile_read_contract(schema).index
-        if isinstance(schema, GraphQLSchema)
-        else MappingProxyType({})
-    )
+    if not isinstance(schema, GraphQLSchema):
+        return MappingProxyType({})
+    compiled = compile_read_contract(schema)
+    return compiled.index if list_roots_only else compiled.contracts
 
 
 def compact_index() -> dict[str, dict[str, Any]]:
     """Public callers receive a detached, mutable index as before."""
-    return cast(dict[str, dict[str, Any]], _export_public(_compiled_index_view()))
+    return cast(
+        dict[str, dict[str, Any]],
+        _export_public(_compiled_index_view(list_roots_only=True)),
+    )
 
 
 def clear_contract_cache() -> None:
@@ -731,16 +735,6 @@ def _compile_read_contract(
             visibility[named.name] = bool(getattr(owner, "chat_exposed", False))
     summaries = _build_index(original, registry, original_managers, visibility)
     index = {name: item for name, item in summaries.items() if item["roots"]}
-    # An unbounded input prevents listing a population. Its exposed records can
-    # still occur as relations and must participate in the same schema witness.
-    reachable = set(index)
-    pending = list(index)
-    while pending:
-        for relation in summaries[pending.pop()]["relations"]:
-            target = relation["target"]
-            if target not in reachable and target in summaries:
-                reachable.add(target)
-                pending.append(target)
     schema = _copy_contract_schema(
         original,
         roots=tuple({root for summary in index.values() for root in summary["roots"]}),
@@ -758,18 +752,29 @@ def _compile_read_contract(
     # input definitions need one exposure/default inspection, while each manager
     # still builds its own reference boundary and detached public values.
     fields_by_type: dict[str, dict[str, Any]] = {}
-    for manager, summary in summaries.items():
-        if manager not in reachable:
+    # Follow the same visible output references that inspection actually
+    # publishes, including those nested inside application-defined wrappers.
+    pending = list(index)
+    while pending:
+        manager = pending.pop()
+        if manager in contracts:
             continue
         full = _manager_contract(
             manager,
-            summary,
+            summaries[manager],
             schema,
             manager_types,
             visibility,
             fields_by_type=fields_by_type,
         )
         contracts[manager] = full
+        pending.extend(
+            definition["manager"]
+            for definition in full["types"].values()
+            if definition["kind"] == "reference"
+            and definition["manager"] in summaries
+            and definition["manager"] not in contracts
+        )
         snapshots[manager] = hashlib.sha256(
             json.dumps(
                 {

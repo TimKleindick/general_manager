@@ -1121,3 +1121,29 @@ def test_selector_can_distinguish_verified_arithmetic_from_source_only_without_r
     chosen = select(['{"read":"visits"}'], factory=visit_comparison)
     assert reference()["read_scopes"] == {"visits": {"calculations": True}}
     assert chosen.read_option.analyze and len(chosen.plan.tasks[0].requirements) == 2
+
+
+@pytest.mark.parametrize(
+    ("response", "error_name", "expected"),
+    [
+        ('{"read":"other"}', "ProviderStreamError", "provider_failed"),
+        ('{"read":"other"}', "ProviderRoundTimeoutError", "deadline_exceeded"),
+        ('{"read":"unknown"}', "ProviderStreamError", "invalid_plan"),
+        ('{"read":"other","unexpected":true}', "ProviderStreamError", "invalid_plan"),
+    ],
+)
+def test_only_valid_menu_declines_are_neutral_for_provider_failures(
+    monkeypatch, response, error_name, expected
+):
+    from general_manager.chat.planned import planner, provider_calls
+
+    async def attempt(*args, read_options, **kwargs):
+        if read_options:
+            return provider_calls.ProviderRoundResult(response, None, TokenUsage(2, 1))
+        raise getattr(provider_calls, error_name)()
+
+    monkeypatch.setattr(planner, "_attempt", attempt)
+    with pytest.raises(planner.InvalidPlanError) as error:
+        select([])
+    assert error.value.public_reason == expected
+    assert error.value.usage == TokenUsage(2, 1)
