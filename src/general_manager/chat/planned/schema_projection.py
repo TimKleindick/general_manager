@@ -84,6 +84,7 @@ PAGE_REFERENCE_VERSION = "gm.reference-data/4"
 HISTORY_PAGE_VERSION = "gm.reference-data/5"
 SYNTHESIS_PAGE_VERSION = "gm.reference-data/6"
 DEPENDENCY_PAGE_VERSION = "gm.reference-data/7"
+INDEPENDENT_PAGE_VERSION = "gm.reference-data/8"
 
 
 def _page_instruction(
@@ -126,7 +127,14 @@ DEPENDENCY_PAGE_INSTRUCTION = (
     + _HISTORY_RESTORE
     + " Each dependency retains its own task, evidence ID and provenance."
 )
+INDEPENDENT_PAGE_INSTRUCTION = (
+    _page_instruction(8, "task_schema, history_schema and dependency_schema")
+    + _HISTORY_RESTORE
+    + " Decode each dependency from its own bound rows. Never infer fields, "
+    "links, visibility or completion from another manager's schema."
+)
 _TOKEN_REFERENCE_VERSIONS = {
+    INDEPENDENT_PAGE_VERSION,
     DEPENDENCY_PAGE_VERSION,
     SYNTHESIS_PAGE_VERSION,
     HISTORY_PAGE_VERSION,
@@ -825,13 +833,77 @@ def _dependency_tables(
     return shared
 
 
+def _independent_dependency_tables(
+    reference: dict[str, Any],
+    slots: tuple[SchemaSlot, ...],
+    values: list[Any],
+) -> dict[int, dict[str, Any]]:
+    """Encode an individually attested upstream overview without sharing its fields."""
+    if not any(slot.source == "dependency_schema" for slot in slots):
+        return {}
+    # Repeated managers stay on the byte-identical sharing path. In particular,
+    # different visibility or ordering must never be treated as equivalent.
+    owners = Counter(
+        value["manager"]
+        for slot, value in zip(slots, values, strict=True)
+        if slot.source in {"task_schema", "history_schema", "dependency_schema"}
+        and isinstance(value, dict)
+        and isinstance(value.get("manager"), str)
+        and value.get("schema_view") == "overview"
+    )
+    tables = {}
+    for i, (slot, schema) in enumerate(zip(slots, values, strict=True)):
+        if slot.source != "dependency_schema" or not isinstance(schema, dict):
+            continue
+        relations = schema.get("relations")
+        if isinstance(relations, dict) and "$gm_pages" in relations:
+            return {}
+        manager = schema.get("manager")
+        if (
+            not isinstance(manager, str)
+            or owners[manager] != 1
+            or schema.get("schema_complete") is not False
+            or not _evidence_page_source(slot, schema)
+        ):
+            continue
+        record = _get(reference, slot.path[:2])
+        metadata = {k: v for k, v in record.items() if k != "payload"}
+        identity = metadata.get("call_identity")
+        task_id = metadata.get("task_id")
+        evidence_id = metadata.get("evidence_id")
+        if (
+            json.dumps(metadata, sort_keys=True) != slot.binding
+            or not isinstance(task_id, str)
+            or not task_id
+            or not isinstance(evidence_id, str)
+            or not evidence_id.startswith(task_id + ":schema:")
+            or identity
+            not in (
+                _dump({"args": {"manager": manager}, "name": "get_manager_schema"}),
+                _dump(
+                    {
+                        "args": {"manager": manager, "view": "overview"},
+                        "name": "get_manager_schema",
+                    }
+                ),
+            )
+        ):
+            continue
+        table = _page_rows(schema)
+        if table is not None:
+            tables[i] = table
+    return tables
+
+
 def _can_pack_pages(
     reference: dict[str, Any], slots: tuple[SchemaSlot, ...], *, synthesis: bool = False
 ) -> bool:
-    return bool(
-        _page_tables(
-            slots, _sources(reference, slots), history=True, synthesis=synthesis
-        )
+    values = _sources(reference, slots)
+    if _page_tables(slots, values, history=True, synthesis=synthesis):
+        return True
+    # The first step of a dependent task can have only its predecessor's schema.
+    return not synthesis and bool(
+        _independent_dependency_tables(reference, slots, values)
     )
 
 
@@ -847,19 +919,25 @@ def project_reference(
     values = _sources(reference, slots)
     occurrences = _occurrences(slots, values)
     packing_slots = slots
-    output_schema = None
+    literal_field = None
+    literal_contract = None
     version, instruction = VERSION, INSTRUCTION
     if reference_binding is not None:
         occurrences.insert(0, _reference_binding(reference, reference_binding))
         prepared = _reference_values(reference, slots, values)
         packing_slots = (SchemaSlot((), "reference_data", "{}"),)
         version, instruction = REFERENCE_VERSION, REFERENCE_INSTRUCTION
+        # Both contracts contain identifiers the model must copy verbatim.
+        # Keep their position, but exclude the values from reference pooling.
+        if reference_binding.scope == "executor":
+            literal_field = "read_review"
+        elif reference_binding.scope == "synthesis":
+            literal_field = "required_json_schema"
+        if literal_field is not None:
+            literal_contract = prepared.get(literal_field)
+            if literal_contract is not None:
+                prepared[literal_field] = None
         if reference_binding.scope == "synthesis":
-            # Text-only providers use this exact schema to choose response IDs.
-            # Preserve its position but exclude its contents from all pooling.
-            output_schema = prepared.get("required_json_schema")
-            if output_schema is not None:
-                prepared["required_json_schema"] = None
             version, instruction = (
                 SYNTHESIS_REFERENCE_VERSION,
                 SYNTHESIS_REFERENCE_INSTRUCTION,
@@ -872,15 +950,23 @@ def project_reference(
                 synthesis=reference_binding.scope == "synthesis",
             )
             shared = {}
+            independent = {}
             if _share_dependencies and reference_binding.scope == "executor":
                 shared = _dependency_tables(reference, slots, values, tables)
                 tables.update(shared)
+                independent = _independent_dependency_tables(reference, slots, values)
+                tables.update(independent)
             for index, table in tables.items():
                 _set(prepared, slots[index].path, table)
             if tables and reference_binding.scope == "synthesis":
                 version, instruction = (
                     SYNTHESIS_PAGE_VERSION,
                     SYNTHESIS_PAGE_INSTRUCTION,
+                )
+            elif independent:
+                version, instruction = (
+                    INDEPENDENT_PAGE_VERSION,
+                    INDEPENDENT_PAGE_INSTRUCTION,
                 )
             elif shared:
                 version, instruction = (
@@ -958,15 +1044,13 @@ def project_reference(
     if reference_binding is not None:
         result = _share_small_containers(result, packing_slots, strings_only=True)
         result = _reference_tokens(result)
-        if output_schema is not None:
-            # A shaped root or literal marker in the contract needs the
-            # slots-only representation, where the schema is already literal.
+        if literal_field is not None and literal_contract is not None:
+            # A shaped root or marker needs the slots-only representation,
+            # where the original contract remains literal.
             root = result["reference"]
-            if "required_json_schema" not in root or _needs_reference_escape(
-                output_schema
-            ):
+            if literal_field not in root or _needs_reference_escape(literal_contract):
                 return project_reference(reference, slots)
-            root["required_json_schema"] = output_schema
+            root[literal_field] = literal_contract
     # Independent decoding validates binding, backward references and full logical input.
     expand_reference(result, reference, slots, reference_binding=reference_binding)
     return result
@@ -1121,6 +1205,9 @@ def _share_small_containers(
             _reference_tokens(candidate) if value_strings else candidate
         )
 
+    # A successful rewrite becomes the next baseline unchanged. Reuse its
+    # exact wire size only within this pass, never across projection formats.
+    projection_size: int | None = None
     for _ in range(MAX_SMALL_POOL_PASSES):
         counts: Counter[str] = Counter()
         eligible_keys: dict[int, str] = {}
@@ -1221,9 +1308,12 @@ def _share_small_containers(
                 slot.path,
                 rewrite(_get(projection["reference"], slot.path)),
             )
-        if transport_size(candidate) >= transport_size(projection):
+        candidate_size = transport_size(candidate)
+        if projection_size is None:
+            projection_size = transport_size(projection)
+        if candidate_size >= projection_size:
             break
-        projection = candidate
+        projection, projection_size = candidate, candidate_size
     return projection
 
 
@@ -1236,6 +1326,7 @@ def _share_key_shapes(
     existing objects; every old reference is shifted. Each bounded pass must
     reduce the complete escaped transport including metadata and index shifts.
     """
+    projection_size: int | None = None
     for _ in range(MAX_KEY_SHAPE_PASSES):
         counts: Counter[tuple[str, ...]] = Counter()
 
@@ -1313,9 +1404,12 @@ def _share_key_shapes(
             _bounded(candidate)
         except ValueError:
             break
-        if _transport_size(candidate) >= _transport_size(projection):
+        candidate_size = _transport_size(candidate)
+        if projection_size is None:
+            projection_size = _transport_size(projection)
+        if candidate_size >= projection_size:
             break
-        projection = candidate
+        projection, projection_size = candidate, candidate_size
     return projection
 
 
@@ -1438,6 +1532,7 @@ def _share_similar_lists(
     Insert each base before its first owner and shift every later reference.
     Bounds, exact whole-transport profit and final independent decoding apply.
     """
+    projection_size: int | None = None
     for _ in range(MAX_SIMILAR_LIST_PASSES):
         groups: dict[
             tuple[int, int | None], list[tuple[tuple[str | int, ...], list[Any], int]]
@@ -1570,8 +1665,11 @@ def _share_similar_lists(
                         _bounded(candidate)
                     except ValueError:
                         continue
-                    if _transport_size(candidate) < _transport_size(projection):
-                        selected = candidate
+                    candidate_size = _transport_size(candidate)
+                    if projection_size is None:
+                        projection_size = _transport_size(projection)
+                    if candidate_size < projection_size:
+                        selected, projection_size = candidate, candidate_size
                         break
                 if selected is not None or comparisons >= MAX_LIST_PAIRS:
                     break
@@ -1606,6 +1704,7 @@ def expand_reference(
         SYNTHESIS_REFERENCE_VERSION: SYNTHESIS_REFERENCE_INSTRUCTION,
         SYNTHESIS_PAGE_VERSION: SYNTHESIS_PAGE_INSTRUCTION,
         DEPENDENCY_PAGE_VERSION: DEPENDENCY_PAGE_INSTRUCTION,
+        INDEPENDENT_PAGE_VERSION: INDEPENDENT_PAGE_INSTRUCTION,
     }
     whole_reference = isinstance(version, str) and version in _REFERENCE_VERSIONS
     occurrences = _occurrences(slots, values)
@@ -1623,10 +1722,17 @@ def expand_reference(
                 != any(slots[i].source == "history_schema" for i in tables)
             ):
                 _invalid()
-        if version == DEPENDENCY_PAGE_VERSION:
+        if version in {DEPENDENCY_PAGE_VERSION, INDEPENDENT_PAGE_VERSION}:
             tables = _page_tables(slots, values, history=True)
             shared = _dependency_tables(original, slots, values, tables)
-            if reference_binding.scope != "executor" or not shared:
+            if reference_binding.scope != "executor":
+                _invalid()
+            if version == INDEPENDENT_PAGE_VERSION:
+                independent = _independent_dependency_tables(original, slots, values)
+                if not independent:
+                    _invalid()
+                tables.update(independent)
+            elif not shared:
                 _invalid()
             tables.update(shared)
         if version == SYNTHESIS_PAGE_VERSION:
@@ -1894,21 +2000,26 @@ def is_discovery_result(value: Any) -> bool:
     )
 
 
-def _is_historical_query_result(value: Any) -> bool:
-    """Allow only complete, rectangular results with a repeated row layout."""
+def _complete_query_rows(value: Any) -> list[Any] | None:
     if not isinstance(value, dict) or "error" in value:
-        return False
+        return None
     rows = value.get("data")
     if (
         not isinstance(rows, list)
-        or not rows
         or value.get("complete") is not True
         or value.get("has_more", False) is not False
         or type(value.get("total_count")) is not int
         or value["total_count"] != len(rows)
     ):
-        return False
+        return None
+    return rows
 
+
+def _is_historical_query_result(value: Any) -> bool:
+    """Allow only complete, rectangular results with a repeated row layout."""
+    rows = _complete_query_rows(value)
+    if not rows:
+        return False
     repeated = False
 
     def uniform(column: list[Any], depth: int = 0) -> bool:
@@ -2025,7 +2136,49 @@ def with_historical_schema(
         tool_result=tool_result,
         binding=binding,
     )
-    return replace(message, historical_schema=origin) if origin is not None else message
+    if origin is not None:
+        message = replace(message, historical_schema=origin)
+    if message.role != "assistant" or tool_name != "query":
+        return message
+    digest = _persisted_query_digest(message.content, tool_result, binding, origin)
+    if digest is None:
+        return message
+    return replace(message, persisted_query_sha256=digest)
+
+
+def _persisted_query_digest(
+    content: str,
+    result: Any,
+    binding: dict[str, Any],
+    origin: HistoricalSchema | None,
+) -> str | None:
+    """Identify whole persisted query pages for read selection only.
+
+    The lossless schema codec needs a repeated row layout. A selector may
+    also omit a single row or an empty page from a verified prior read.
+    """
+    args = binding.get("tool_args")
+    if (
+        not binding.get("conversation_id")
+        or not binding.get("message_id")
+        or not isinstance(args, dict)
+        or not isinstance(manager := args.get("manager"), str)
+        or not manager.strip()
+    ):
+        return None
+    if origin is not None:
+        return origin.content_sha256
+    rows = _complete_query_rows(result)
+    if rows is None or any(not isinstance(row, dict) for row in rows):
+        return None
+    fmt = JsonTextFormat("Historical tool data (query): ", sort_keys=True)
+    try:
+        _bounded(result)
+        if fmt.render(result) == content:
+            return sha256(content.encode()).hexdigest()
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
+    return None
 
 
 def history_slots(
@@ -2035,13 +2188,15 @@ def history_slots(
     result = []
     for index, message in enumerate(messages):
         origin = message.historical_schema
-        if origin is None or (origin.source == "history_query" and not include_queries):
+        if origin is None:
             continue
         if (
             message.role != origin.role
             or sha256(message.content.encode()).hexdigest() != origin.content_sha256
         ):
             _invalid()
+        if origin.source == "history_query" and not include_queries:
+            continue
         result.append(
             SchemaSlot(
                 ("conversation_context", index, "content"),
@@ -2134,14 +2289,15 @@ def compact_messages(messages: list[Message]) -> list[Message]:
             )
             if _transport_size(whole) < _transport_size(projection):
                 projection = whole
-            # Reserve the extra pass for large bound execution or synthesis inputs.
+            # Executions repeat ordinary overviews across steps. Avoid another
+            # projection for tiny inputs and keep the synthesis threshold.
+            scope = message.reference_binding.scope
             if (
-                message.reference_binding.scope in {"executor", "synthesis"}
-                and _transport_size(projection) >= 150_000
+                scope in {"executor", "synthesis"}
+                and _transport_size(projection)
+                >= (16_000 if scope == "executor" else 150_000)
                 and _can_pack_pages(
-                    reference,
-                    message.schema_slots,
-                    synthesis=message.reference_binding.scope == "synthesis",
+                    reference, message.schema_slots, synthesis=scope == "synthesis"
                 )
             ):
                 pages = project_reference(
@@ -2150,7 +2306,10 @@ def compact_messages(messages: list[Message]) -> list[Message]:
                     reference_binding=message.reference_binding,
                     _pages=True,
                 )
-                if pages["format"] == DEPENDENCY_PAGE_VERSION:
+                if pages["format"] in {
+                    DEPENDENCY_PAGE_VERSION,
+                    INDEPENDENT_PAGE_VERSION,
+                }:
                     prior = project_reference(
                         reference,
                         message.schema_slots,

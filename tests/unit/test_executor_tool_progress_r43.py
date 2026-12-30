@@ -50,7 +50,8 @@ def test_duplicate_query_feedback_keeps_exact_payload_cache_and_completion(monke
     assert runner.prepared.budget.subtree_count("task_1") == 3
     instruction = " ".join(m.content for m in calls[-1][1] if m.role == "system")
     assert "last_tool_round" in instruction
-    assert "bind_calculation" in instruction
+    assert "required_action_schema" in instruction
+    assert "bind_calculation" not in instruction
     assert "completion authority" in instruction
     assert "last_tool_round" not in runtime.execution_state
 

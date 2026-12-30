@@ -4,9 +4,8 @@ from collections.abc import Mapping, Sequence
 from typing import NoReturn
 
 from general_manager.chat.planned.calculation_scope import (
-    grouped_rollup_paths,
+    QueryInputs,
     has_child_group,
-    selected_child_groups,
     root_reduction_groups,
 )
 from general_manager.chat.planned.calculations import CalculationError
@@ -30,12 +29,15 @@ def expand_group_calculations(
     task: PlannedTask,
     requests: Sequence[Mapping[str, object]],
     store: EvidenceStore,
+    *,
+    inputs: QueryInputs | None = None,
 ) -> tuple[tuple[int, dict[str, object]], ...]:
     """Generate exact paths; the existing calculator must validate every result.
 
     No evidence or binding is assigned here. Distinct declared requirements
     bound the request count, and complete observed rows bound the group count.
     """
+    inputs = inputs or QueryInputs()
     actions: list[tuple[int, dict[str, object]]] = []
     for request_index, request in enumerate(requests):
         try:
@@ -80,7 +82,7 @@ def expand_group_calculations(
                 _invalid(
                     "Select task-owned query evidence linked to the exact bound source."
                 )
-            payload = record.payload()
+            payload = inputs.payload(record)
             rows = payload.get("data") if isinstance(payload, Mapping) else None
             if (
                 not isinstance(rows, list)
@@ -97,15 +99,13 @@ def expand_group_calculations(
                 if "*" not in binding.value_path:
                     _invalid("child grouping requires a value in the same child list.")
                 anchor_length = binding.value_path.index("*") + 3
+                children = inputs.children(record, rows, binding)
                 operand_sets = (
-                    [
-                        [list(path) for path in paths]
-                        for _, paths in grouped_rollup_paths(rows, binding)
-                    ]
+                    [[list(path) for path in paths] for _, paths in children.partitions]
                     if binding.combine_groups or binding.rollup_prefix is not None
                     else [
                         [list(paths[0][:anchor_length])]
-                        for paths in selected_child_groups(rows, binding).values()
+                        for paths in children.groups.values()
                     ]
                 )
             else:

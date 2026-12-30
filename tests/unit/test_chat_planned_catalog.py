@@ -234,3 +234,27 @@ def test_deprecated_false_setting_does_not_bypass_invalid_profile_validation() -
                 validate_chat_settings()
     finally:
         GraphQL.reset_registry()
+
+
+def test_catalog_normalizes_optional_answer_guidance_and_tracks_changes(
+    exposed_schema_index: dict[str, dict[str, object]],
+) -> None:
+    first = load_manager_catalog(
+        {"PartManager": catalog_entry(answer_guidance="  Explain   input units. ")},
+        exposed_schema_index,
+    )
+    second = load_manager_catalog(
+        {"PartManager": catalog_entry(answer_guidance="Explain input units.")},
+        exposed_schema_index,
+    )
+    default = load_manager_catalog(dotted_catalog_mapping, exposed_schema_index)
+    assert first.entries["PartManager"].answer_guidance == "Explain input units."
+    assert first.fingerprint == second.fingerprint
+    assert first.fingerprint != default.fingerprint
+    assert default.entries["PartManager"].answer_guidance is None
+    for invalid in ("   ", {}, None):
+        with pytest.raises(ChatConfigurationError, match="answer_guidance"):
+            load_manager_catalog(
+                {"PartManager": catalog_entry(answer_guidance=invalid)},
+                exposed_schema_index,
+            )

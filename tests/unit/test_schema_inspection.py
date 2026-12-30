@@ -250,12 +250,18 @@ def test_dispatch_rejects_invalid_selectors_without_full_or_partial_fallback(
 
 def test_filter_descriptions_are_local_to_the_selected_root(exposed_schema):
     schema, _ = exposed_schema
-    schema.get_type("PartFilter").fields["code"].description = "Exact reference code."
+    from graphql import GraphQLBoolean, GraphQLInputField
+
+    fields = schema.get_type("PartFilter").fields
+    fields["code"].description = "Exact reference code."
+    fields["is_active"] = GraphQLInputField(
+        GraphQLBoolean, description="Only active rows."
+    )
     contract.clear_contract_cache()
 
     overview = inspect_manager_schema("Part")
     assert overview["filter_descriptions"] == {
-        "partList": {"code": "Exact reference code."}
+        "partList": {"code": "Exact reference code.", "is_active": "Only active rows."}
     }
     assert "filter_descriptions" not in inspect_manager_schema("Other")
 
@@ -279,3 +285,29 @@ def test_unbounded_input_does_not_hide_custom_list_roots(exposed_schema, monkeyp
     contract.clear_contract_cache()
 
     assert inspect_manager_schema("Part")["roots"] == ["customPartList"]
+
+
+def test_non_enumerable_relation_preserves_query_witness(exposed_schema, monkeypatch):
+    from general_manager.chat.planned.cross_query import capture_query_schema_witness
+
+    schema, target = exposed_schema
+    marker = object()
+    schema.query_type.fields["otherList"].resolve = marker
+    monkeypatch.setattr(contract, "_can_discover_list", lambda item: item is not target)
+    monkeypatch.setattr(
+        "general_manager.api.graphql_resolvers.root_population_owner",
+        lambda resolver: target if resolver is marker else None,
+    )
+    contract.clear_contract_cache()
+
+    assert "Other" not in contract.compact_index()
+    witness = capture_query_schema_witness("Part")
+    assert set(witness) == {"Part", "Other"}
+    related = inspect_manager_schema("Other")
+    assert related["snapshot"] == witness["Other"]
+    assert related["roots"] == []
+    assert related["output_fields"]["secret"] == {"type": "String"}
+    target.chat_exposed = False
+    contract.clear_contract_cache()
+    assert set(capture_query_schema_witness("Part")) == {"Part"}
+    assert contract.manager_schema("Other") is None

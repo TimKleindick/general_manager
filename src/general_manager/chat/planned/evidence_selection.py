@@ -162,10 +162,10 @@ def empty_source_aggregate(
         or binding.selected_groups
     ):
         return None
-    records = store.for_requirement(task_id, query[0])
-    if len(records) != 1 or records[0] not in selected:
+    queries = [item for item in selected if item.kind == "query"]
+    if len(queries) != 1 or queries[0] not in store.for_requirement(task_id, query[0]):
         return None
-    record = records[0]
+    record = queries[0]
     payload = record.payload()
     if (
         not isinstance(payload, dict)

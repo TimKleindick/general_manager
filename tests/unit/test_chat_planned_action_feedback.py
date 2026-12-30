@@ -122,6 +122,7 @@ def _rounds(
         _timeout: float,
         **_kwargs: Any,
     ) -> ProviderRoundResult:
+        await _kwargs["before_dispatch"]()
         calls.append((provider.role, deepcopy(messages)))
         response = next(pending)
         if isinstance(response, Exception):

@@ -643,7 +643,8 @@ def test_persisted_query_history_is_lossless_without_attesting_lookalikes():
     )
     mismatched = SimpleNamespace(**vars(persisted))
     mismatched.pk = 4
-    mismatched.tool_result = {**data, "total_count": 181}
+    mismatched.tool_result = deepcopy(data)
+    mismatched.tool_result["data"][0]["entityDisplayName"] = "Different section"
     history = provider_messages_from_context([persisted, lookalike, mismatched])
     logical = _executor_messages(
         "Compare by year",
@@ -703,6 +704,19 @@ def _reading_rows():
         "has_more": False,
         "total_count": 1,
     }
+
+
+def test_planner_validates_query_origin_even_when_excluding_query_slots() -> None:
+    from dataclasses import replace
+
+    original = _query_history(_reading_rows())
+    assert api().history_slots([original]) == ()
+    for altered in (
+        replace(original, content="edited"),
+        replace(original, role="user"),
+    ):
+        with pytest.raises(ValueError):
+            api().history_slots([altered])
 
 
 def test_executor_explicitly_includes_reversible_tabular_query_history():

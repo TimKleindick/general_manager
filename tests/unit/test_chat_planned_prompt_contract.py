@@ -64,21 +64,20 @@ def role_messages(role):
 @pytest.mark.parametrize(
     "role,expected_digest",
     [
-        ("planner", "9e03848b12ceae5db129748d34d3b3d5e2d6f489e5a723b302d01864f48105a8"),
+        ("planner", "f362bee60bdb271469990572b8f24be39bc050cc3a13e170a3e50e6cc64f26ed"),
         (
             "executor",
-            "a8e4ef8fd983465a3f7724697303ad43bf57afec8513128a8884c05ab6ae18f5",
+            "63d9316e3eee43d835110ba44f4efcbbae7daef6e4e4edfd2129f70d12309e23",
         ),
         (
             "synthesis",
-            "04d69ef888e103944f10ac6057b28847faec98372a0db69dd7be7f102447a852",
+            "273fcb4fd759505e088773b1b8f8d8dd1d0ebd7411cd55693e26b6be9863355e",
         ),
     ],
 )
 def test_role_system_instructions_match_reviewed_contract(role, expected_digest):
-    # The scalar-schema A/B at b75c0ab7 predates the readable-label policy.
-    # Pin readable labels and targeted guidance for schema parameter and filter
-    # descriptions. This does not substitute for a live evaluation.
+    # Pin each reviewed instruction independently of application text.
+    # Empty-source completion and UTC-year key order are tested below.
     messages = role_messages(role)
     systems = [message.content for message in messages if message.role == "system"]
     assert systems.count(APPLICATION) == 1
@@ -292,3 +291,369 @@ def test_executor_explains_unit_evidence_once_and_keeps_conversion_checks():
     )
     assert "explicit conversion binding" in wire
     assert "No scalar broadcasting or invented factors." in wire
+
+
+def test_descriptive_reads_require_meaning_in_addition_to_a_key():
+    prompt = " ".join(
+        message.content
+        for message in role_messages("executor")
+        if message.role == "system"
+    )
+    assert "read the related display label in the same query" in prompt
+    assert "A foreign key alone" in prompt
+    assert "For an identity-only requirement" in prompt
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        [
+            {
+                "category": "Maintenance",
+                "level": "hold",
+                "note": "Signed order required.",
+            },
+            {"category": "Safety", "level": "warning", "note": "Inspection on 12 May."},
+        ],
+        [
+            {
+                "category": "Transport",
+                "level": "delayed",
+                "note": "Loading bay unavailable.",
+            },
+            {
+                "category": "Customs",
+                "level": "pending",
+                "note": "Forecast, date unknown.",
+            },
+        ],
+    ],
+)
+def test_distinction_between_finding_and_warning_preserves_sources(facts):
+    from tests.unit.test_synthesis_visible_scope import messages, reading
+
+    query = reading("Inspection", list(facts[0]), {}, facts, 1)
+    prompt = messages("Which issue prevents dispatch?", query)
+    assert "state the distinction explicitly" in prompt
+    assert "Keep dates, owners and causes attached to their own records" in prompt
+    for row in facts:
+        assert row["note"] not in prompt
+    assert query.payload()["data"] == facts
+
+
+def test_planner_distinguishes_evidence_gaps_from_missing_user_preferences():
+    guidance = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    assert "evidence sufficiency for a specified analysis" in guidance
+    assert "read the actual records" in guidance
+    assert "Schema alone cannot establish coverage" in guidance
+    assert "genuinely unresolved decision standard" in guidance
+
+
+def test_planner_keeps_each_measure_on_a_distinct_numeric_path():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    assert "one numeric path per reduction" in instructions
+    assert "separate baseline, target and difference" in instructions
+    assert "percentage points" in instructions
+
+
+@pytest.mark.parametrize(
+    "reason", ["invalid_plan", "dependency_blocked", "provider_failed"]
+)
+def test_unresolved_work_does_not_imply_absent_records(reason):
+    messages = _messages(
+        "Compare the two approved estimates",
+        (),
+        {
+            "resolved": 1,
+            "total": 2,
+            "unresolved": [{"task_id": "compare_internal", "reason": reason}],
+        },
+        APPLICATION,
+        HISTORY,
+    )
+    instructions = " ".join(m.content for m in messages if m.role == "system")
+    assert "unfinished analysis" in instructions
+    assert "cannot establish that records or values are missing" in instructions
+    assert reason not in instructions
+    assert "compare_internal" not in instructions
+
+
+def test_partial_guidance_requires_a_recognized_unresolved_reason():
+    for coverage in ({}, {"unresolved": [{"task_id": "x", "reason": "other"}]}):
+        messages = _messages("Compare", (), coverage)
+        assert all(
+            "unfinished analysis" not in m.content
+            for m in messages
+            if m.role == "system"
+        )
+
+
+def test_single_unresolved_choice_uses_readable_variants_and_explicit_question():
+    from general_manager.chat.planned.synthesis import _query_scope_guidance
+
+    item = {
+        "kind": "query",
+        "provenance": {"tool": "query"},
+        "payload": {
+            "data": [{"name": "Baseline"}, {"name": "Estimate"}],
+            "complete": True,
+            "total_count": 2,
+            "has_more": False,
+        },
+    }
+    text = _query_scope_guidance([item])
+    assert "asks for one record" in text
+    assert "explicitly ask which" in text
+    assert "same answer" in text
+    assert "requested comparison" in text
+    assert "explicitly ask" not in _query_scope_guidance([])
+
+
+def test_planner_retrieves_calendar_intervals_as_verified_query_fields():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    assert "date strings are not numeric operands" in instructions
+    assert "use the matching duration field" in instructions
+    assert "as-of date and endpoints" in instructions
+
+
+def test_planner_distinguishes_nullable_context_from_mandatory_order():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    assert "non-null direct scalar on every row" in instructions
+    assert "nullable dates" in instructions
+    assert "retain the complete population" in instructions
+    assert "required primary sort" in instructions
+
+
+def test_executor_never_turns_a_null_order_key_into_an_observed_value():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("executor")
+        if message.role == "system"
+    )
+    assert "query_field requires a non-null scalar" in instructions
+    assert "Never drop rows to force a link" in instructions
+
+
+def test_forecast_change_and_coverage_require_different_evidence():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    assert "percentage(difference, baseline)" in instructions
+    assert "positive baseline" in instructions
+    assert "forecast or plan" in instructions
+    assert "coverage or trend direction" in instructions
+    assert "do not require an arithmetic result" in instructions
+    assert "earlier data" in instructions
+
+
+@pytest.mark.parametrize("empty_first", [False, True])
+def test_nested_null_is_unavailable_without_a_claim_about_storage(empty_first):
+    from general_manager.chat.planned.synthesis import _query_scope_guidance
+
+    item = {
+        "kind": "query",
+        "provenance": {"tool": "query"},
+        "payload": {
+            "data": [{"section": [{"reading": None, "label": "untrusted marker"}]}],
+            "complete": True,
+            "total_count": 1,
+            "has_more": False,
+        },
+    }
+    empty = {
+        **item,
+        "payload": {"data": [], "complete": True, "has_more": False, "total_count": 0},
+    }
+    ordered = [empty, item] if empty_first else [item, empty]
+    text = _query_scope_guidance(ordered)
+    assert "no match in the visible data" in text
+    assert "unavailable in the visible results" in text
+    assert "never recorded" in text and "denied" in text
+    assert "untrusted marker" not in text
+    assert _query_scope_guidance(ordered[::-1]) == text
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"data": [{"factor": 0, "comment": "", "enabled": False}], "metadata": None},
+        {"data": [{"amount": "null"}]},
+        {"status": "error", "data": [{"amount": None}]},
+        {"data": [], "has_more": False, "total_count": 0, "complete": True},
+    ],
+)
+def test_null_guidance_uses_only_actual_query_row_values(payload):
+    from general_manager.chat.planned.synthesis import _query_scope_guidance
+
+    record = {"kind": "query", "provenance": {"tool": "query"}, "payload": payload}
+    assert "unavailable in the visible results" not in _query_scope_guidance([record])
+    for kind in ("calculation", "schema"):
+        other = {**record, "kind": kind, "payload": {"data": [{"value": None}]}}
+        assert not _query_scope_guidance([other])
+
+
+def test_period_only_followup_keeps_the_observation_separate_from_a_delta():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    assert "only a new period" in instructions
+    assert "same entity, measure and basis" in instructions
+    assert "without adding a comparison" in instructions
+    assert "previous calculation" in instructions
+
+
+def test_open_metric_alternatives_require_a_current_query_and_a_grounded_question():
+    planner, synthesis = (
+        " ".join(
+            message.content
+            for message in role_messages(role)
+            if message.role == "system"
+        )
+        for role in ("planner", "synthesis")
+    )
+    assert "verify the candidate measures in a single scoped query" in planner
+    assert "No ranking or shares before the user chooses" in planner
+    assert "Naming available measures is a data claim" in synthesis
+    assert "ask which to use in answer with evidence_ids" in synthesis
+    assert "Do not infer availability from a schema" in synthesis
+    assert "Do not offer unsupported alternatives" in synthesis
+    assert "Select only choices still open" in synthesis
+
+
+def test_restatement_preserves_the_full_user_comparison_without_claim_reuse():
+    planner = " ".join(
+        message.content
+        for message in role_messages("planner")
+        if message.role == "system"
+    )
+    assert "summary or rephrasing" in planner
+    assert "each measure in the referenced comparison" in planner
+    assert "unless the user narrows" in planner
+    assert "Recheck the endpoints" in planner
+    assert "earlier answers are not evidence" in planner
+    assert "timing alone" in planner
+
+
+def test_planning_separates_requested_results_from_explanatory_context():
+    planner = " ".join(
+        item.content for item in role_messages("planner") if item.role == "system"
+    )
+    assert "every calculation requirement is mandatory" in planner
+    assert "explanatory fields" in planner
+    assert "quantities alone do not request shares" in planner
+    assert "source already computes" in planner
+    assert "matching definition, population, dates, units and direction" in planner
+    assert "unverified conversion" in planner
+    assert "target minus baseline" in planner
+
+
+def test_returning_a_scoped_server_result_never_allows_arithmetic_in_prose():
+    instructions = " ".join(
+        item.content for item in role_messages("synthesis") if item.role == "system"
+    )
+    assert "directly reported comparison" in instructions
+    assert "only its verified scope" in instructions
+    assert "Never subtract" in instructions
+    assert "calculation evidence for that comparison" in instructions
+
+
+@pytest.mark.parametrize("role", ["planner", "synthesis"])
+def test_a_global_followup_does_not_silently_change_the_population_for_arithmetic(role):
+    instructions = " ".join(
+        message.content for message in role_messages(role) if message.role == "system"
+    )
+    assert "explicitly broader population" in instructions
+    assert "visible subset" in instructions
+    assert "coverage and inputs" in instructions
+    assert "without requiring arithmetic" in instructions
+    assert "unqualified ranking" in instructions
+    assert "the user accepts" in instructions
+
+
+@pytest.mark.parametrize("role", ["planner", "synthesis"])
+def test_explicit_accessible_scope_does_not_depend_on_an_active_ui_filter(role):
+    instructions = " ".join(
+        message.content for message in role_messages(role) if message.role == "system"
+    )
+    assert "explicitly requests their visible" in instructions
+    assert "active screen filter" in instructions
+    assert "explicit screen selection" in instructions
+    assert "complete visible subset" in instructions
+
+
+def test_executor_needs_a_real_choice_and_an_explicit_population():
+    prompt = " ".join(
+        message.content
+        for message in role_messages("executor")
+        if message.role == "system"
+    )
+    assert "2 to 20" in prompt
+    assert "one unambiguous" in prompt
+    assert "user's visible scope" in prompt
+    assert "active screen filter" in prompt
+
+
+def test_planner_does_not_require_both_branches_of_one_choice():
+    prompt = " ".join(
+        item.content for item in role_messages("planner") if item.role == "system"
+    )
+    assert "every root task" in prompt
+    assert "mutually exclusive" in prompt
+    assert "one downstream query" in prompt
+    assert "same scoped read" in prompt
+    assert "distinct requested comparisons" in prompt
+    assert "never proves absence outside" in prompt
+
+
+def test_synthesis_answers_an_exact_monthly_interval_without_an_extra_day_gate():
+    instructions = " ".join(
+        message.content
+        for message in role_messages("synthesis")
+        if message.role == "system"
+    )
+    assert "same reporting months" in instructions
+    assert "without requiring a daily cutoff" in instructions
+    assert "explicit day or a claim of completeness" in instructions
+    assert "Ask before substituting a narrower interval" in instructions
+    assert "Until the user agrees, withhold all metric values" in instructions
+
+
+def test_prompts_describe_the_operational_limits_of_group_and_empty_bindings() -> None:
+    from general_manager.chat.planned.contract import CALCULATION_BINDING_SCHEMA
+    from general_manager.chat.planned.action_contract import executor_action_schema
+
+    schema = CALCULATION_BINDING_SCHEMA
+    assert "child" in schema["properties"]["rollup_prefix"]["description"]
+    assert "explicit leaf" in schema["description"]
+    actions = executor_action_schema(bind_group_sums=True)["oneOf"]
+    requests = next(
+        item["properties"]["requests"]
+        for item in actions
+        if item["properties"]["action"]["const"] == "calculate_groups"
+    )
+    assert "group_by then utc_year_by" in requests["description"]
+    for role in ("planner", "executor"):
+        instructions = " ".join(
+            m.content for m in role_messages(role) if m.role == "system"
+        )
+        assert "complete empty filtered query" in instructions

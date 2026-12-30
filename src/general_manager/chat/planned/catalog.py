@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from inspect import iscoroutinefunction, isfunction
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
 import re
 from types import MappingProxyType
-from typing import Any, cast
+from typing import Any, cast, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from general_manager.chat.planned.read_options import ReadOption
 
 from django.utils.module_loading import import_string
 
@@ -36,6 +40,23 @@ _ENTRY_MISSING_FIELDS = (
 
 
 @dataclass(frozen=True)
+class SourceAvailability:
+    """Trusted registry mapping a manager name to a direct availability flag."""
+
+    manager: str
+    key: str
+    flag: str
+
+
+@dataclass(frozen=True)
+class ReportedSum:
+    """Sibling measurements already returned by one authorized query."""
+
+    total: tuple[str, ...]
+    terms: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ManagerCatalogEntry:
     """Normalized metadata used to rank one chat-exposed manager."""
 
@@ -43,6 +64,12 @@ class ManagerCatalogEntry:
     aliases: tuple[str, ...]
     use_when: str
     distinguish_from: tuple[str, ...]
+    answer_guidance: str | None = None
+    availability: SourceAvailability | None = None
+    percentage_paths: tuple[tuple[str, ...], ...] = ()
+    reported_sum: ReportedSum | None = None
+    read_options: Callable[[tuple[str, ...]], tuple[ReadOption, ...]] | None = None
+    percentage_change_paths: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -128,6 +155,68 @@ def _normalize_distinguish_from(
     return tuple(sorted(targets))
 
 
+def _field_path(raw: object, field: str) -> tuple[str, ...]:
+    """Accept only explicit paths below the result rows."""
+    parts = tuple(raw.split(".")) if isinstance(raw, str) else ()
+    if (
+        not 1 <= len(parts) <= 12
+        or parts[0] == "*"
+        or parts[-1] == "*"
+        or any(
+            (part == "*" and parts[index - 1] == "*")
+            or (part != "*" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part))
+            for index, part in enumerate(parts)
+        )
+    ):
+        detail = f"catalog {field} expects field paths with explicit list segments."
+        raise _error(detail)
+    return parts
+
+
+def _percentage_paths(
+    value: object, key: str = "percentage_paths"
+) -> tuple[tuple[str, ...], ...]:
+    paths = {_field_path(raw, key) for raw in _sequence(value, key)}
+    return tuple(sorted(paths))
+
+
+def _reported_sum(value: object) -> ReportedSum:
+    detail = "catalog reported_sum requires a total and a sibling list of terms."
+    if not isinstance(value, Mapping) or set(value) != {"total", "terms"}:
+        raise _error(detail)
+    total = _field_path(value["total"], "reported_sum")
+    terms = _field_path(value["terms"], "reported_sum")
+    if (
+        "*" in total
+        or len(terms) != len(total) + 2
+        or terms[:-3] != total[:-1]
+        or terms[-3] in ("*", total[-1])
+        or terms[-2] != "*"
+    ):
+        raise _error(detail)
+    return ReportedSum(total, terms)
+
+
+def _availability(
+    value: object, target: str, exposed_names: set[str]
+) -> SourceAvailability:
+    """Reject arbitrary predicates, nested paths and unexposed registries."""
+    if (
+        not isinstance(value, Mapping)
+        or set(value) != {"manager", "key", "flag"}
+        or not all(
+            isinstance(v, str) and re.fullmatch(r"[a-zA-Z][_a-zA-Z0-9]*", v)
+            for v in value.values()
+        )
+        or value["manager"] == target
+        or value["manager"] not in exposed_names
+        or value["key"] == value["flag"]
+    ):
+        detail = "Invalid catalog availability registry, key or flag."
+        raise _error(detail)
+    return SourceAvailability(value["manager"], value["key"], value["flag"])
+
+
 def _canonical_fingerprint(entries: Mapping[str, ManagerCatalogEntry]) -> str:
     payload = {
         manager: {
@@ -135,6 +224,38 @@ def _canonical_fingerprint(entries: Mapping[str, ManagerCatalogEntry]) -> str:
             "distinguish_from": entry.distinguish_from,
             "domain": entry.domain,
             "use_when": entry.use_when,
+            **(
+                {
+                    "read_options": f"{entry.read_options.__module__}.{entry.read_options.__qualname__}"
+                }
+                if entry.read_options is not None
+                else {}
+            ),
+            **(
+                {"answer_guidance": entry.answer_guidance}
+                if entry.answer_guidance is not None
+                else {}
+            ),
+            **(
+                {"percentage_paths": entry.percentage_paths}
+                if entry.percentage_paths
+                else {}
+            ),
+            **(
+                {"percentage_change_paths": entry.percentage_change_paths}
+                if entry.percentage_change_paths
+                else {}
+            ),
+            **(
+                {"reported_sum": asdict(entry.reported_sum)}
+                if entry.reported_sum is not None
+                else {}
+            ),
+            **(
+                {"availability": asdict(entry.availability)}
+                if entry.availability is not None
+                else {}
+            ),
         }
         for manager, entry in sorted(entries.items())
     }
@@ -168,10 +289,41 @@ def load_manager_catalog(
                     manager_name=manager_name, fields=", ".join(missing)
                 )
             )
+        read_options = raw_entry.get("read_options")
+        if "read_options" in raw_entry and (
+            not isfunction(read_options) or iscoroutinefunction(read_options)
+        ):
+            detail = "catalog read_options requires a synchronous Python function."
+            raise _error(detail)
+        paths = _percentage_paths(raw_entry.get("percentage_paths", ()))
+        changes = _percentage_paths(
+            raw_entry.get("percentage_change_paths", ()), "percentage_change_paths"
+        )
+        if not set(changes).issubset(paths):
+            detail = "percentage_change_paths must be a subset of percentage_paths."
+            raise _error(detail)
         entries[manager_name] = ManagerCatalogEntry(
+            read_options=read_options,
             domain=_normalized_text(raw_entry["domain"], "domain"),
             aliases=_normalize_aliases(raw_entry["aliases"]),
             use_when=_normalized_text(raw_entry["use_when"], "use_when"),
+            answer_guidance=(
+                _normalized_text(raw_entry["answer_guidance"], "answer_guidance")
+                if "answer_guidance" in raw_entry
+                else None
+            ),
+            percentage_paths=paths,
+            percentage_change_paths=changes,
+            reported_sum=(
+                _reported_sum(raw_entry["reported_sum"])
+                if "reported_sum" in raw_entry
+                else None
+            ),
+            availability=(
+                _availability(raw_entry["availability"], manager_name, exposed_names)
+                if "availability" in raw_entry
+                else None
+            ),
             distinguish_from=_normalize_distinguish_from(
                 raw_entry["distinguish_from"], manager_name, exposed_names
             ),

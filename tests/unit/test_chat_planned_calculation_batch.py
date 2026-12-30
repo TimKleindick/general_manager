@@ -133,8 +133,8 @@ def test_deadline_expiring_during_last_calculation_discards_entire_batch(monkeyp
     original = runner._calculate_action
     calls = []
 
-    def calculate(current, action, staged):
-        accepted = original(current, action, staged)
+    def calculate(current, action, staged, **kwargs):
+        accepted = original(current, action, staged, **kwargs)
         calls.append(action)
         if len(calls) == len(actions):
             runner.clock = lambda: 101.0

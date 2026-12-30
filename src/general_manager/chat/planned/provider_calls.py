@@ -123,6 +123,7 @@ async def complete_provider_round(
     timeout_seconds: float,
     *,
     classify_provider_errors: bool = False,
+    before_dispatch: Callable[[], Awaitable[None]] | None = None,
     on_usage: Callable[[TokenUsage], Awaitable[None]] | None = None,
     response_schema: Mapping[str, Any] | None = None,
 ) -> ProviderRoundResult:
@@ -151,6 +152,15 @@ async def complete_provider_round(
     try:
         async with deadline:
             prepared_messages = compact_messages(messages)
+            # Projection is synchronous. asyncio.timeout cannot interrupt it
+            # while the event loop is busy preparing the wire representation.
+            cutoff = deadline.when()
+            if cutoff is not None and asyncio.get_running_loop().time() >= cutoff:
+                raise ProviderRoundTimeoutError()
+            if before_dispatch is not None:
+                await before_dispatch()
+                if cutoff is not None and asyncio.get_running_loop().time() >= cutoff:
+                    raise ProviderRoundTimeoutError()
             try:
                 events = (
                     provider.complete_structured(

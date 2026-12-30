@@ -36,6 +36,194 @@ from general_manager.chat.views import _build_messages
 
 
 class ChatPersistenceTests(TestCase):
+    @override_settings(
+        GENERAL_MANAGER={"CHAT": {"max_recent_messages": 8, "summarize_after": 8}}
+    )
+    def test_planned_window_keeps_questions_and_answers_ahead_of_tool_noise(
+        self,
+    ) -> None:
+        from general_manager.chat.context import prepare_planned_conversation_messages
+        from general_manager.chat.planned.choice_context import (
+            choice_questions,
+            clarification_metadata,
+            user_quote_sources,
+        )
+
+        convo = ChatConversation.for_actor(user=None, session_key="dialogue-first")
+        first = "Which market leads in the autumn sales plan?"
+        question = "Welche Kennzahl soll ich verwenden?"
+        info = clarification_metadata(question, first)
+        assert info is not None
+        append_chat_message(convo, role="user", content=first)
+        append_chat_message(convo, role="assistant", content=question, tool_result=info)
+        append_chat_message(convo, role="user", content="Use volume.")
+        for i in range(14):
+            append_chat_message(
+                convo, role="tool", tool_name="query", content=f"sample-{i}"
+            )
+        append_chat_message(convo, role="assistant", content="The north led in volume.")
+        append_chat_message(convo, role="user", content="What was its value?")
+        for i in range(6):
+            append_chat_message(
+                convo, role="tool", tool_name="query", content=f"value-{i}"
+            )
+        append_chat_message(
+            convo, role="assistant", content="The recorded value was 8."
+        )
+        append_chat_message(convo, role="user", content="Summarize both.")
+        original = get_conversation_messages(convo)
+        projected = async_to_sync(prepare_planned_conversation_messages)(convo)
+        assert [m.content for m in projected if m.role == "user"] == [
+            first,
+            "Use volume.",
+            "What was its value?",
+            "Summarize both.",
+        ]
+        assert len(projected) == 8
+        assert projected[1].content == question
+        assert projected[3].content == "The north led in volume."
+        assert "value-5" in projected[5].content
+        assert projected[6].content == "The recorded value was 8."
+        assert [row["index"] for row in user_quote_sources(projected)] == [0, 2, 4, 7]
+        assert len(choice_questions(projected)) == 1
+        assert choice_questions(projected)[0]["scope_user_text"] == first
+        assert all("sample-" not in m.content for m in projected)
+        assert get_conversation_messages(convo) == original
+        assert [m.pk for m in build_conversation_context(convo)] == [
+            m.pk for m in original[-8:]
+        ]
+
+    @override_settings(
+        GENERAL_MANAGER={"CHAT": {"max_recent_messages": 3, "summarize_after": 3}}
+    )
+    def test_planned_window_preserves_the_latest_exchange_and_expires_old_choices(
+        self,
+    ) -> None:
+        from general_manager.chat.context import prepare_planned_conversation_messages
+
+        convo = ChatConversation.for_actor(user=None, session_key="expire-old-topic")
+        for role, content in (
+            ("user", "old question"),
+            ("assistant", "old answer"),
+            ("user", "new scope"),
+        ):
+            append_chat_message(convo, role=role, content=content)
+        append_chat_message(
+            convo,
+            role="assistant",
+            tool_calls=[
+                {"id": key, "name": "query", "args": {}} for key in ("alpha", "beta")
+            ],
+        )
+        for key in ("alpha", "beta"):
+            append_chat_message(
+                convo,
+                role="tool",
+                tool_name="query",
+                tool_call_id=key,
+                content=key,
+                tool_result={"item": key},
+            )
+        append_chat_message(convo, role="assistant", content="A new observation.")
+        append_chat_message(convo, role="user", content="Explain that.")
+        projected = async_to_sync(prepare_planned_conversation_messages)(convo)
+        assert [m.role for m in projected] == [
+            "user",
+            "assistant",
+            "tool",
+            "tool",
+            "assistant",
+            "user",
+        ]
+        assert [m.tool_call_id for m in projected[2:4]] == ["alpha", "beta"]
+        assert projected[0].content == "new scope"
+        assert not any(m.content.startswith("old") for m in projected)
+
+    @override_settings(
+        GENERAL_MANAGER={"CHAT": {"max_recent_messages": 4, "summarize_after": 4}}
+    )
+    def test_planned_window_does_not_duplicate_a_displaced_summary(self) -> None:
+        from general_manager.chat.context import prepare_planned_conversation_messages
+
+        convo = ChatConversation.for_actor(user=None, session_key="current-watermark")
+        append_chat_message(convo, role="user", content="The source question")
+        for index in range(5):
+            append_chat_message(
+                convo, role="tool", tool_name="query", content=f"row-{index}"
+            )
+        append_chat_message(convo, role="assistant", content="The first reply")
+        append_chat_message(convo, role="user", content="Go on")
+        raw = get_conversation_messages(convo)
+        update_conversation_summary(
+            convo, summary_text="Overlap", summarized_through=raw[-5]
+        )
+        projected = async_to_sync(prepare_planned_conversation_messages)(convo)
+        assert [m.role for m in projected] == ["user", "assistant", "assistant", "user"]
+        assert (
+            projected[0].content == "The source question"
+            and "row-4" in projected[1].content
+        )
+        assert all(m.content != "Overlap" for m in projected)
+        assert build_conversation_context(convo)[0].content == "Overlap"
+        legacy = async_to_sync(prepare_conversation_messages)(
+            convo, object(), allow_summarization=False
+        )
+        assert [m.content for m in legacy[1:]] == [
+            m.content
+            for m in provider_messages_from_context(build_conversation_context(convo))
+        ]
+
+    @override_settings(
+        GENERAL_MANAGER={"CHAT": {"max_recent_messages": 3, "summarize_after": 3}}
+    )
+    def test_planned_history_never_repeats_a_cached_latest_tool_in_a_summary(
+        self,
+    ) -> None:
+        from general_manager.chat.context import prepare_planned_conversation_messages
+
+        convo = ChatConversation.for_actor(user=None, session_key="tool-watermark")
+        append_chat_message(convo, role="user", content="Previous inquiry")
+        last = append_chat_message(
+            convo, role="tool", content="prior fact", tool_name="query"
+        )
+        append_chat_message(convo, role="user", content="Start here")
+        append_chat_message(convo, role="assistant", content="First result")
+        append_chat_message(convo, role="user", content="Next observation")
+        update_conversation_summary(
+            convo, summary_text="Also includes the prior fact", summarized_through=last
+        )
+        projected = async_to_sync(prepare_planned_conversation_messages)(convo)
+        assert len(projected) == 4
+        assert "prior fact" in projected[0].content and projected[0].role == "assistant"
+        assert [m.content for m in projected[1:]] == [
+            "Start here",
+            "First result",
+            "Next observation",
+        ]
+
+    @override_settings(
+        GENERAL_MANAGER={"CHAT": {"max_recent_messages": 3, "summarize_after": 3}}
+    )
+    def test_planned_history_keeps_a_compatible_prefix_summary(self) -> None:
+        from general_manager.chat.context import prepare_planned_conversation_messages
+
+        convo = ChatConversation.for_actor(user=None, session_key="retained-summary")
+        append_chat_message(convo, role="user", content="First inquiry")
+        end = append_chat_message(convo, role="assistant", content="First answer")
+        append_chat_message(convo, role="user", content="Second inquiry")
+        append_chat_message(convo, role="assistant", content="Second answer")
+        append_chat_message(convo, role="user", content="Continue")
+        update_conversation_summary(
+            convo, summary_text="Summary of first exchange", summarized_through=end
+        )
+        projected = async_to_sync(prepare_planned_conversation_messages)(convo)
+        assert [(m.role, m.content) for m in projected] == [
+            ("system", "Summary of first exchange"),
+            ("user", "Second inquiry"),
+            ("assistant", "Second answer"),
+            ("user", "Continue"),
+        ]
+
     def test_pending_confirmation_uniqueness_uses_portable_marker(self) -> None:
         constraint = next(
             constraint

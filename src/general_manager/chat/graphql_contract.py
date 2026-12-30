@@ -394,8 +394,6 @@ def _build_index(
                         visibility=visibility,
                     )
                 )
-        if not roots:
-            continue
         description = (
             output.description or getattr(registry.get(manager), "__doc__", "") or ""
         )
@@ -731,7 +729,18 @@ def _compile_read_contract(
         )
         if owner is not None:
             visibility[named.name] = bool(getattr(owner, "chat_exposed", False))
-    index = _build_index(original, registry, original_managers, visibility)
+    summaries = _build_index(original, registry, original_managers, visibility)
+    index = {name: item for name, item in summaries.items() if item["roots"]}
+    # An unbounded input prevents listing a population. Its exposed records can
+    # still occur as relations and must participate in the same schema witness.
+    reachable = set(index)
+    pending = list(index)
+    while pending:
+        for relation in summaries[pending.pop()]["relations"]:
+            target = relation["target"]
+            if target not in reachable and target in summaries:
+                reachable.add(target)
+                pending.append(target)
     schema = _copy_contract_schema(
         original,
         roots=tuple({root for summary in index.values() for root in summary["roots"]}),
@@ -749,7 +758,9 @@ def _compile_read_contract(
     # input definitions need one exposure/default inspection, while each manager
     # still builds its own reference boundary and detached public values.
     fields_by_type: dict[str, dict[str, Any]] = {}
-    for manager, summary in index.items():
+    for manager, summary in summaries.items():
+        if manager not in reachable:
+            continue
         full = _manager_contract(
             manager,
             summary,
@@ -843,6 +854,8 @@ def _manager_contract(
     assert schema.query_type is not None
     roots = {name: schema.query_type.fields[name] for name in summary["roots"]}
     pending = [get_named_type(field.type) for field in roots.values()]
+    if not roots:
+        pending.append(manager_types[manager])
     pending.extend(
         get_named_type(arg.type)
         for field in roots.values()

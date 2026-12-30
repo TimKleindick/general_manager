@@ -708,6 +708,7 @@ class ChatConsumer(_ChatConsumerBase):
                 planned_messages,
                 planned_settings,
                 self._planned_catalog_summary(planned_settings),
+                conversation=self.conversation,
                 callbacks=callbacks,
                 scope=self.scope,
             )

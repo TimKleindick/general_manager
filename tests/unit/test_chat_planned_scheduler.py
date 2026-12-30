@@ -489,6 +489,43 @@ def test_duplicate_query_consumes_a_round_but_executes_once() -> None:
     assert events[1]["result"] == events[3]["result"]
 
 
+def test_close_at_synthesis_progress_keeps_only_interrupted_result(monkeypatch) -> None:
+    monkeypatch.setattr(_Executor, "responses_by_task", {})
+    monkeypatch.setattr(
+        _Executor,
+        "responses",
+        [
+            ToolCallEvent("read", "query", {"manager": "Part", "fields": ["name"]}),
+            {"action": "complete", "evidence_ids": ["task_1:query:1"]},
+        ],
+    )
+    prepared = PreparedPlannedTurn.for_plan(
+        ValidatedPlan("read", (_task("task_1"),)), _settings(), user_text="show parts"
+    )
+
+    async def close_before_answer() -> None:
+        iterator = iter_planned_read_events(
+            prepared,
+            scope={},
+            conversation=None,
+            messages=[],
+            callbacks=SchedulerCallbacks(
+                execute_tool=lambda *_: {"status": "success", "data": []}
+            ),
+            include_progress=True,
+        )
+        async for event in iterator:
+            if event.get("phase") == "formulating_answer":
+                await iterator.aclose()
+                break
+        else:
+            pytest.fail("The answer phase was never reached.")
+
+    asyncio.run(close_before_answer())
+    assert prepared.result is None
+    assert prepared.interrupted_result is not None
+
+
 def test_progress_tracks_real_queries_and_answer_synthesis(monkeypatch) -> None:
     monkeypatch.setattr(
         "general_manager.chat.planned.cross_query.capture_query_schema_witness",
@@ -3641,8 +3678,9 @@ def test_planned_terminal_event_matrix(
         ),
     ],
 )
+@pytest.mark.parametrize("discovery", [False, True])
 def test_empty_source_can_satisfy_non_count_aggregate_without_inventing_a_value(
-    monkeypatch, payload, outcome
+    monkeypatch, payload, outcome, discovery
 ):
     task = replace(
         _task("sale"),
@@ -3656,11 +3694,18 @@ def test_empty_source_can_satisfy_non_count_aggregate_without_inventing_a_value(
         ),
         completion_criteria=("query", "amount"),
     )
+    final_query = "sale:query:2" if discovery else "sale:query:1"
+    preliminary = (
+        [ToolCallEvent("look", "query", {"manager": "Ledger", "fields": ["category"]})]
+        if discovery
+        else []
+    )
     monkeypatch.setattr(
         _Executor,
         "responses_by_task",
         {
             "sale": [
+                *preliminary,
                 ToolCallEvent(
                     "read",
                     "query",
@@ -3670,13 +3715,13 @@ def test_empty_source_can_satisfy_non_count_aggregate_without_inventing_a_value(
                         "fields": ["value"],
                     },
                 ),
-                {"action": "complete", "evidence_ids": ["sale:query:1"]},
+                {"action": "complete", "evidence_ids": [final_query]},
             ]
         },
     )
     answer = "No matching records; the amount cannot be determined."
     monkeypatch.setattr(
-        _Executor, "responses", [{"answer": answer, "evidence_ids": ["sale:query:1"]}]
+        _Executor, "responses", [{"answer": answer, "evidence_ids": [final_query]}]
     )
     prepared = PreparedPlannedTurn.for_plan(
         ValidatedPlan("read", (task,)),
@@ -3690,7 +3735,11 @@ def test_empty_source_can_satisfy_non_count_aggregate_without_inventing_a_value(
                 scope={},
                 conversation=None,
                 messages=[],
-                callbacks=SchedulerCallbacks(execute_tool=lambda *_: payload),
+                callbacks=SchedulerCallbacks(
+                    execute_tool=lambda _, args, __: payload
+                    if args.get("filters")
+                    else {"data": [{"category": "A"}]}
+                ),
             )
         )
     )

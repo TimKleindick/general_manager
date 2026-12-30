@@ -295,3 +295,33 @@ def test_question_persistence_failure_never_emits_question_or_false_done(
     assert len(saved) == 1
     assert saved[0]["tool_result"]["gm_clarification"]["version"] == 2
     assert runner.result().coverage.resolved == 0
+
+
+def test_a_single_visible_result_is_not_a_multiple_choice_selector(monkeypatch):
+    runner, runtime, _ = setup()
+    record = EvidenceRecord.create(
+        "single",
+        runtime.task.task_id,
+        "query",
+        canonical_call_identity(
+            "query", {"manager": "Region", "fields": ["id", "name"]}
+        ),
+        {"tool": "query", "manager": "Region"},
+        {
+            "data": [{"id": "271", "name": "Harbor district"}],
+            "complete": True,
+            "has_more": False,
+            "total_count": 1,
+        },
+    )
+    runner.evidence.add(record, requirement=runtime.task.requirements[0])
+    _record_rounds(monkeypatch, [action("single", "name")])
+    assert asyncio.run(runner._execute_one_pass(runtime, ())) == "provider_failed"
+    assert runtime.status == "running"
+    assert runner.result().clarification is None
+    feedback = runtime.action_validation_error
+    assert feedback["code"] == "invalid_selector_evidence"
+    assert "2 to 20" in feedback["expected"]
+    assert "one unambiguous" in feedback["expected"]
+    assert "Harbor" not in str(feedback) and "271" not in str(feedback)
+    assert record in runner.evidence.records

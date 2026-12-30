@@ -106,7 +106,6 @@ def _documented_filters(
             for field in fields
             if (description := definition["fields"][field].get("description"))
             and description not in FILTER_OPERATION_DESCRIPTIONS.values()
-            and "_" not in field
         }
         if documented:
             result[root] = documented

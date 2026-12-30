@@ -19,6 +19,7 @@ TaskStatus: TypeAlias = Literal[
     "pending",
     "running",
     "awaiting_clarification",
+    "not_applicable",
     "resolved",
     "blocked",
     "budget_exhausted",
@@ -320,11 +321,11 @@ class CalculationBinding:
                 or not self.value_path
                 or not (self.group_by or self.utc_year_by)
                 or (
-                    any("*" in path for path in self.group_by)
+                    any("*" in path for path in (*self.group_by, *self.utc_year_by))
                     and "*" not in self.value_path
                 )
                 or (
-                    not any("*" in path for path in self.group_by)
+                    not any("*" in path for path in (*self.group_by, *self.utc_year_by))
                     and (
                         self.rollup_prefix is not None
                         or (
@@ -532,24 +533,35 @@ class SchemaBinding:
 
 @dataclass(frozen=True)
 class QueryFieldBinding:
-    """One exact direct scalar and optional primary native ordering for a read."""
+    """One scalar on the root or a named to-one relation. Ordering is root-only."""
 
     manager: str
     field: str
     direction: Literal["ASC", "DESC"] | None = None
+    relation: str | None = None
 
     def __post_init__(self) -> None:
         from general_manager.chat.schema_inspection import TYPE_NAME_PATTERN
 
-        if any(
-            not isinstance(name, str) or not TYPE_NAME_PATTERN.fullmatch(name)
-            for name in (self.manager, self.field)
-        ) or self.direction not in ("ASC", "DESC", None):
+        if (
+            any(
+                not isinstance(name, str) or not TYPE_NAME_PATTERN.fullmatch(name)
+                for name in (
+                    (self.manager, self.field)
+                    if self.relation is None
+                    else (self.manager, self.relation, self.field)
+                )
+            )
+            or self.direction not in ("ASC", "DESC", None)
+            or (self.direction is not None and self.relation is not None)
+        ):
             message = "invalid query manager/field/ordering binding."
             raise ValueError(message)
 
     def as_mapping(self) -> dict[str, object]:
         result: dict[str, object] = {"manager": self.manager, "field": self.field}
+        if self.relation is not None:
+            result["relation"] = self.relation
         if self.direction is not None:
             result["direction"] = self.direction
         return result
@@ -561,12 +573,22 @@ class QueryFieldBinding:
         if (
             not isinstance(value, Mapping)
             or set(value)
-            not in ({"manager", "field"}, {"manager", "field", "direction"})
+            not in (
+                {"manager", "field"},
+                {"manager", "field", "direction"},
+                {"manager", "relation", "field"},
+            )
+            or ("relation" in value and not isinstance(value["relation"], str))
             or ("direction" in value and value["direction"] not in ("ASC", "DESC"))
         ):
             message = "invalid query field binding shape."
             raise ValueError(message)
-        return cls(value["manager"], value["field"], value.get("direction"))
+        return cls(
+            value["manager"],
+            value["field"],
+            value.get("direction"),
+            value.get("relation"),
+        )
 
 
 @dataclass(frozen=True)

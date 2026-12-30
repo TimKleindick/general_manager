@@ -32,7 +32,11 @@ def _history_size(role: str, content: str) -> int:
     return len(json.dumps(_dump({"role": role, "content": content})))
 
 
-def project_planner_history(messages: Sequence[Message]) -> list[Message]:
+def project_planner_history(
+    messages: Sequence[Message],
+    *,
+    observed_snapshots: dict[str, set[str]] | None = None,
+) -> list[Message]:
     """Project qualified origins only; every original message remains untouched.
 
     References advertise a reload action, not current schema/completion proof.
@@ -127,6 +131,12 @@ def project_planner_history(messages: Sequence[Message]) -> list[Message]:
             reload_args.update(types=list(names), snapshot=native["snapshot"])
         elif "types" in args or "snapshot" in args:
             _invalid()
+        # Record only native, attested observations. Plain conversation text can
+        # describe a snapshot too, but cannot establish a historical selector.
+        if observed_snapshots is not None:
+            observed_snapshots.setdefault(native["manager"], set()).add(
+                native["snapshot"]
+            )
         pointer = {
             "format": "gm.schema-history-reference/1",
             "manager": native["manager"],

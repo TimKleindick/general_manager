@@ -18,7 +18,9 @@ from general_manager.chat.providers.base import Message
         "Among just those two checks, which was the first below 16 pieces?",
     ],
 )
-def test_scope_and_order_for_a_first_occurrence(correction, request_text):
+def test_scope_and_order_for_a_first_occurrence(
+    correction: bool, request_text: str
+) -> None:
     history = [
         Message(
             "user",
@@ -46,7 +48,7 @@ def test_scope_and_order_for_a_first_occurrence(correction, request_text):
     assert "16 pieces" not in rule and "shop A" not in rule
 
 
-def test_prior_comparison_is_not_a_current_source():
+def test_prior_comparison_is_not_a_current_source() -> None:
     records = tuple(
         EvidenceRecord.create(task + ":query", task, "query", "read", {}, payload)
         for task, payload in [
@@ -65,7 +67,7 @@ def test_prior_comparison_is_not_a_current_source():
     eligible = synthesis._eligible_records(records, {"resolved_task_ids": ["sequence"]})
     assert eligible == (records[1],)
 
-    def parse(source):
+    def parse(source: str) -> tuple[str, tuple[str, ...]]:
         return synthesis._parse_result(
             json.dumps(
                 {

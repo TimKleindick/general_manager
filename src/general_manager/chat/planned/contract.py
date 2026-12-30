@@ -162,9 +162,14 @@ CROSS_QUERY_BINDING_SCHEMA = {
     },
     "description": "Opt-in difference of exactly two ordered direct complete ungrouped query sum values. Source order matches source_requirement_ids and calculate operands must match calculation_evidence_ids exactly. Each independently complete population must prove the same typed entity manager identity, exact gte/lt UTC interval, declared dimensional unit, generated executable filter meanings and original stable query-time schema witnesses. Require own-manager current full or selected detail schema definitions for output and filter input paths. All schema and calculation requirements must precede this requirement in the same task. No extra predicates, excludes, literals, empty sums, chained cross-query results, conversion, grouping or transactional data snapshot inference.",
 }
+ROOT_SUBTOTAL_RULE = (
+    "For combine_groups=true over root rows, query a direct unit field and bind "
+    "unit_path to it. Verify the same unit on all selected rows. If no such unit "
+    "is exposed, keep groups separate. Never invent a unit."
+)
 NESTED_SUBTOTAL_RULE = (
-    "For combine_groups=true with a nested value_path (*), group_by must include "
-    "a child key from that same list. For periods, retain the parent scope, add the "
+    "For combine_groups=true with a nested value_path (*), include a child key "
+    "from that list in group_by or utc_year_by. For periods, retain the parent scope, add the "
     "child period path and list every requested parent/period key in selected_groups. "
     "Never omit a missing period."
 )
@@ -192,6 +197,7 @@ CALCULATION_BINDING_SCHEMA = {
             "type": "integer",
             "minimum": 1,
             "description": (
+                "Requires a child wildcard in group_by or utc_year_by. "
                 "Retain the first N group dimensions and subtotal the remaining dimensions. "
                 "For group_by=[entity, year, month], selected_groups contains every requested "
                 "entity/year/month key and rollup_prefix=1 yields one subtotal per entity. "
@@ -203,7 +209,10 @@ CALCULATION_BINDING_SCHEMA = {
             "description": (
                 "When a single subtotal is needed across all explicit selected_groups, "
                 "set true. No omitted or partially covered group is permitted. Omit "
-                "for a separate result per group. " + NESTED_SUBTOTAL_RULE
+                "for a separate result per group. "
+                + ROOT_SUBTOTAL_RULE
+                + " "
+                + NESTED_SUBTOTAL_RULE
             ),
         },
         "selected_groups": {
@@ -235,7 +244,7 @@ CALCULATION_BINDING_SCHEMA = {
             ]
         },
     },
-    "description": "Bind to earlier requirements in this task. Query reductions name one query, a row-relative value_path and group_by paths; every row of each group is required from a complete population. For a complete child list, use exactly one explicit '*' segment in value_path and either supply every concrete numeric leaf index or use one operand at ['data', parent_index] to select the complete parent group for server-side expansion. Group keys may be parent fields or child scalar fields under the same list prefix and same explicit wildcard. For a child group, use an observed child anchor ['data', parent_index, 'listName', child_index] with the complete list path, or supply all observed concrete leaves; use parent anchors only for parent groups. A selected child group must appear for every row of its parent group. A child unit_path must use the same list prefix and '*' segment; otherwise unit_path is a parent scalar field or null for unknown units. count uses value_path=[], group_by=[] and no utc_year_by. Derived operations name earlier calculation requirements with value_path=null, group_by=[], no utc_year_by and unit_path=null. Never use prose scope labels as proof.",
+    "description": "Bind to earlier requirements in this task. Query reductions name one query, a row-relative value_path and group_by paths; every row of each group is required from a complete population. For a complete child list, use exactly one explicit '*' segment in value_path and either supply every concrete numeric leaf index or use one operand at ['data', parent_index] to select the complete parent group for server-side expansion. Group keys may be parent fields or child scalar fields under the same list prefix and same explicit wildcard. For combined groups and rollups, supply every explicit leaf path or use calculate_groups. Anchors only select individual groups. For one child group, use an observed child anchor ['data', parent_index, 'listName', child_index] with the complete list path, or supply all observed concrete leaves; use parent anchors only for parent groups. A selected child group must appear for every row of its parent group. A child unit_path must use the same list prefix and '*' segment; otherwise unit_path is a parent scalar field or null for unknown units. count uses value_path=[], group_by=[] and no utc_year_by. Derived operations name earlier calculation requirements with value_path=null, group_by=[], no utc_year_by and unit_path=null. Never use prose scope labels as proof.",
 }
 SCHEMA_BINDING_SCHEMA = {
     "type": "object",
@@ -271,8 +280,11 @@ QUERY_FIELD_BINDING_SCHEMA = {
         "manager": {"type": "string", "pattern": "^[_A-Za-z][_0-9A-Za-z]*$"},
         "field": {"type": "string", "pattern": "^[_A-Za-z][_0-9A-Za-z]*$"},
         "direction": {"enum": ["ASC", "DESC"]},
+        "relation": {"type": "string", "pattern": "^[_A-Za-z][_0-9A-Za-z]*$"},
     },
+    "not": {"required": ["relation", "direction"]},
     "description": "Bind a query to an exact direct scalar of the required manager. "
+    "An explicit relation allows a scalar on one related object only, without sorting. "
     "When the result depends on the first or last rows, bind the required field and its "
     "primary native order direction. Do not bind a proxy merely because the requested "
     "criterion is unavailable.",
@@ -481,6 +493,18 @@ RANKING_POPULATION_RULE = (
     "Do not ask for a population solely because the user did not add a restriction. This default does "
     "not choose an unresolved metric, period, entity or other materially ambiguous preference. "
     "Planner assumptions, tool availability and coverage are still not user choices. "
+    "A previous rank limit controls which results were shown. Keep the underlying population "
+    "and apply a new criterion to it, including qualifying records outside the displayed ranks. "
+    "Restrict the follow-up to ranked members only if the user refers to them or selected that "
+    "subset. Preserve a reference to a particular rank, including tied members. "
+    "When the user explicitly requests their visible or accessible records, query all matching "
+    "records in that authorized scope. Do not require an active screen filter or prove access "
+    "outside that scope. An explicit screen selection still needs evidence or clarification. "
+    "When the user asks about an explicitly broader population, preserve it across follow-ups. "
+    "A complete visible subset alone cannot establish that total. Check coverage and inputs "
+    "against the scoped query. If it cannot establish the requested scope, explain the limit "
+    "without requiring arithmetic on a different population. Offer a narrower scope and use "
+    "its subtotal only if the user accepts or already requested it. "
 )
 
 CALENDAR_SCOPE_RULE = (
@@ -525,18 +549,50 @@ PLAN_READ_EFFICIENCY_RULE = (
     "Independent manager discovery, paths and queries can share a provider round after "
     "their own schema and identity prerequisites are satisfied; tool execution stays ordered. "
     "Use applicable declared calculation-manager results as eligible query evidence instead "
-    "of rederiving the same result. Still gather the requested historical basis and verify "
+    "of rederiving the same result. When a source already computes the requested result, "
+    "read that field with its matching definition, population, dates, units and direction. "
+    "A query then supplies that result, including a signed change or percentage. "
+    "Still gather the requested historical basis and verify "
     "complete years and the actual plan/forecast definitions; convenient values cannot "
     "replace requested components or prove those definitions. "
 )
 
 PLAN_CHANGE_RULE = (
+    "Within a task every calculation requirement is mandatory, including one described "
+    "as conditional. Preserve the requested metric across follow-ups. Read explanatory fields "
+    "to assess completeness without requiring extra arithmetic on those fields. "
+    "Requests for quantities alone do not request shares. For an unverified conversion, "
+    "check input coverage and compatible units first. Do not schedule unsupported arithmetic. "
+    "For calendar intervals, date strings are not numeric operands. Where exposed, "
+    "use the matching duration field as a query requirement with its as-of date and endpoints. "
+    "Check the requested basis and unit. Otherwise report the verified endpoints and limitation "
+    "without scheduling numeric differences of dates. "
+    "For coverage or trend direction alone, read the full relevant series with its "
+    "periods and units. If coverage is uncertain, do not require an arithmetic result "
+    "from a possibly absent period. Earlier coverage cannot establish a later value. "
+    "Do not extrapolate earlier data across a gap. "
+    "When a follow-up supplies only a new period for one observation, keep the same "
+    "entity, measure and basis. Read that period without adding a comparison merely "
+    "because a previous calculation used two periods. A request to repeat the comparison "
+    "itself retains that operation. "
+    "For a summary or rephrasing, retain each measure in the referenced comparison "
+    "unless the user narrows its scope. Recheck the endpoints with their units and "
+    "periods from current sources. Use user history for scope because earlier answers are not evidence. "
+    "Separate observations from explanations. Coincident timing alone cannot establish cause. "
     "For a requested change or a quantitative comparison of two states of the same "
     "measure, including a follow-up, plan both values and a signed difference "
-    "(target minus baseline) as a completion criterion. Respect explicit direction, "
+    "(target minus baseline) as a completion criterion. If a matching source field "
+    "supplies the difference, use that query result directly. Respect explicit direction, "
     "otherwise use established chronology, never row order. When both states share a source, "
     "use separate groups of the same complete query and derive the difference from "
-    "the verified group results. Require matching entity, basis and unit. Do not add "
+    "the verified group results. Require matching entity, basis and unit. Use one numeric path per reduction. "
+    "When quantifying a forecast or plan volume change on one source, include "
+    "percentage(difference, baseline) for a positive baseline alongside the absolute "
+    "difference unless the user restricts the result. A zero baseline has no relative "
+    "change. Never divide by the target or mix covered months. "
+    "When comparing several measures, plan separate baseline, target and difference "
+    "requirements for each measure. Never aggregate different fields as groups of a "
+    "single measure. Express changes of percentage rates in percentage points. Do not add "
     "a delta for qualitative or values-only requests, ambiguous direction or "
     "incomparable evidence. Preserve known facts and explain why missing is not zero. "
 )
@@ -592,6 +648,12 @@ GROUP_SHARE_RULE = (
     + GROUP_SHARE_BINDING
 )
 
+EMPTY_AGGREGATE_RULE = (
+    "One complete empty filtered query plus any required schema evidence can finish "
+    "a task with one direct sum, average, minimum or maximum and no selected groups, "
+    "even with binding=null. Report no matching records without inventing a zero. "
+)
+
 PLAN_GROUP_SCOPE_RULE = (
     "Omitting selected_groups commits to every observed group. "
     "Distinguish requested scope and source alternatives. When fields, applicable "
@@ -601,7 +663,7 @@ PLAN_GROUP_SCOPE_RULE = (
     "Use user choices and verified source definitions, never infer scope from row order, zeros or missing values. "
     "Report missing requested values and clarify material ambiguity. "
     "The executor binds once using current evidence via bind_calculation or an allowed calculate_groups request. "
-    "An unbound requirement cannot be calculated or completed. "
+    "Bind before calculating. " + EMPTY_AGGREGATE_RULE
 )
 
 PLAN_INSTRUCTION = (
@@ -611,7 +673,16 @@ PLAN_INSTRUCTION = (
     "with a write, must use intent 'mutation' and an empty tasks list. "
     f"Read plans must have 1..{MAX_ROOT_TASKS} root tasks with unique task_id values. "
     + PLAN_COMPACTNESS_RULE
-    + "All required fields must be present; no extra fields are allowed. Requirement IDs "
+    + "Assume every root task and each requirement is mandatory even when its description "
+    "says 'only if'. Do not schedule mutually exclusive branches as separate obligations. "
+    "Resolve competing identity types with current evidence, then plan one downstream query "
+    "for the applicable route. Inspect its actual schema before reading it. When a named "
+    "scope may be unavailable, prefer one task that checks membership and retrieves the "
+    "requested fields in the same scoped read. A complete empty page can establish no visible "
+    "match. It never proves absence outside the user's scope or a zero quantity. Do not make "
+    "a separate ranking or total mandatory for a population already reported as unavailable. "
+    "Recheck visibility. Preserve distinct requested comparisons and all supported calculations. "
+    "All required fields must be present; no extra fields are allowed. Requirement IDs "
     "are unique within each task. Declare schema requirements with a schema binding: "
     "exact manager, view (overview/detail/full), types ([] for overview/full, exact observed names for detail), "
     "snapshot (current or an observed digest). Descriptions are not selector or completion authority. "
@@ -651,7 +722,11 @@ PLAN_INSTRUCTION = (
     "never substitute rates from one level for the other. "
     "Except for this choice or a clearly unidentified source edition, use a read plan for clarification. If clarification "
     "is necessary, plan relevant schema, path, or query evidence to establish which "
-    "choice remains open. Name the unresolved choice in the task objective. The existing "
+    "choice remains open. Name the unresolved choice in the task objective. "
+    "When the source and population are known but the ranking basis is open "
+    "and the application identifies candidate measures, verify the candidate measures in a single scoped query "
+    "if possible. Read values, units and period coverage to support an informed question. "
+    "No ranking or shares before the user chooses. Preserve an applicable prior choice. The existing "
     "synthesis phase can render a pure question from closed requirements: criterion, "
     "metric, horizon, population, customer_identity, record_selector, unit, forecast_method, "
     "future_pricing, reporting_currency or source_edition. Use the named topics for open forecast methods, "
@@ -675,7 +750,12 @@ PLAN_INSTRUCTION = (
     "Resolve each named selection target that refers to a live entity only from an eligible identity query. "
     "Plan this check even when the requested result is empty. Prefer one authorized query for identity and facts. "
     "If a separate read needs a matched key, keep the lookup in its own root task and use a dependent task for the separate read. "
-    "Bind the lookup's query_field to the direct key when known. A successful, complete search of the requested "
+    "Bind the lookup's query_field to the direct key when known. The binding requires a "
+    "non-null direct scalar on every row. Preserve a required primary sort or exact key. "
+    "For an inventory with nullable dates or other optional attributes, retain the complete population "
+    "and read those fields in an ordinary query. Do not make optional context a query_field. "
+    "Use only evidenced dates for chronology and report undated entries separately. "
+    "A successful, complete search of the requested "
     "selection can establish no visible match in that scope. This completes only the lookup and proves neither "
     "nonexistence nor a dependent count. Errors, nulls, partial pages and ambiguous results do not establish absence. "
     "A source-local label or category is a literal filter when the source schema exposes it as such; "
@@ -690,7 +770,11 @@ PLAN_INSTRUCTION = (
     + RANKING_POPULATION_RULE
     + CALENDAR_SCOPE_RULE
     + CLARIFICATION_CHOICE_RULE
-    + "For an analytical comparison, ranking or outlook, first establish the requested "
+    + "When asked about evidence sufficiency for a specified analysis, read the actual records "
+    "and check the necessary inputs before seeking a criterion. Schema alone cannot establish coverage. "
+    "Report missing prerequisites and their effect. Ask only for a genuinely unresolved decision standard "
+    "or scope that still affects the conclusion. "
+    "For an analytical comparison, ranking or outlook, first establish the requested "
     "metric, relevant period and population from the user and visible conversation. "
     "A broad outlook or importance request does not select revenue, shipped units, "
     "a forecast method or particular future years. Available columns or convenient "

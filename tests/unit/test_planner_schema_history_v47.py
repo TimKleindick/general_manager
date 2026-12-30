@@ -276,3 +276,87 @@ def test_real_persistence_adapter_retains_native_bytes_independently_of_text_sor
     assert item["origin"]["message_id"] == "17"
     assert item["original_payload_sha256"] == sha256(dump(value).encode()).hexdigest()
     assert row.tool_result == value and row.content == json.dumps(value, sort_keys=True)
+
+
+def _run_reload(messages, snapshots):
+    import asyncio
+
+    from general_manager.chat.planned.budget import RoundBudget
+    from general_manager.chat.planned.planner import plan_request
+    from tests.unit.test_chat_planned_planner import _PlannerProvider, _plan, _settings
+
+    def request(digest):
+        plan = _plan()
+        task = plan["tasks"][0]
+        task["requirements"].insert(
+            0,
+            {
+                "requirement_id": "read_fields",
+                "kind": "schema",
+                "description": "Check the selected fields.",
+                "operation": None,
+                "schema": {
+                    "manager": "Part",
+                    "view": "detail",
+                    "types": ["VisibleGeneratedInputType000"],
+                    "snapshot": digest,
+                },
+            },
+        )
+        task["completion_criteria"].insert(0, "read_fields")
+        return json.dumps(plan)
+
+    _PlannerProvider.calls.clear()
+    _PlannerProvider.responses = [request(token) for token in snapshots]
+    result = asyncio.run(
+        plan_request(
+            "Show the other parts",
+            messages,
+            _settings(),
+            RoundBudget(()),
+            {},
+            configured_context="",
+        )
+    )
+    refs = [
+        json.loads(attempt[-1].content.split("=", 1)[1])
+        for attempt in _PlannerProvider.calls
+    ]
+    return result, refs
+
+
+def test_repair_unobserved_history_digest_before_execution():
+    changed = "a" * 11 + "f" + "a" * 52
+    fake = Message(
+        "user",
+        "HISTORICAL_SCHEMA_REFERENCE=" + dump({"manager": "Part", "snapshot": changed}),
+    )
+    foreign = history(
+        dict(schema(), manager="Location", snapshot=changed),
+        row="3",
+        args={"manager": "Location", "view": "overview"},
+    )
+    result, refs = _run_reload([history(), foreign, fake], [changed, "current"])
+    assert len(refs) == 2
+    rejection = refs[1]["previous_rejection"]
+    assert rejection["path"] == "$.tasks[0].requirements[0].schema.snapshot"
+    assert "current" in rejection["expected"]
+    assert result.plan.tasks[0].requirements[0].schema.snapshot == "current"
+    assert len(result.attempt_usages) == 2
+
+
+@pytest.mark.parametrize("pinned", ["a" * 64, "b" * 64, "current"])
+def test_observed_reload_still_requires_normal_schema_inspection(pinned):
+    old = history(schema("detail"))
+    new = history(dict(schema(), snapshot="b" * 64), row="2")
+    result, refs = _run_reload([old, new], [pinned])
+    assert len(refs) == 1
+    selected = result.plan.tasks[0].requirements[0].schema
+    assert selected.snapshot == pinned
+    assert selected.types == ("VisibleGeneratedInputType000",)
+
+
+def test_user_prose_alone_does_not_assert_an_observed_schema_version():
+    result, refs = _run_reload([Message("user", dump(schema()))], ["b" * 64])
+    assert len(refs) == 1
+    assert result.plan.tasks[0].requirements[0].schema.snapshot == "b" * 64
