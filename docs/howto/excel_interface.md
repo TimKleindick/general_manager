@@ -51,10 +51,12 @@ not_expensive = Product.exclude(price__gte=Decimal("100.00"))
 ordered = Product.all().sort(("price", "sku"), reverse=True)
 ```
 
-Supported lookup suffixes are `exact`, `lt`, `lte`, `gt`, `gte`, `contains`,
+Supported lookup suffixes are `exact`, `lt`, `lte`, `gt`, `gte`, `contains`, `icontains`,
 `startswith`, `endswith`, and `in`. `Product.all()` and filtered buckets expose
 `count()`, `first()`, `last()`, `get()`, slicing, and `sort()`; results are
 manager instances identified by `Meta.key`.
+The `icontains` lookup checks for a substring after Unicode case folding and
+requires both the cell value and the search value to be strings.
 
 ## Headers and keys
 

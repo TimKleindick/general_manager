@@ -784,6 +784,37 @@ class ExcelDependencyCacheInvalidationTests(TempPathMixin, SimpleTestCase):
         self.assertEqual(alpha_count(), 0)
         self.assertEqual(calls["count"], 2)
 
+    def test_operator_named_column_preserves_exact_filters_and_invalidation(
+        self,
+    ) -> None:
+        path = self.temp_path("products.xlsx")
+        write_product_workbook(path, [["SKU-1", "Alpha"], ["SKU-2", "Alphabet"]])
+
+        class Product(GeneralManager):
+            class Interface(ExcelInterface):
+                sku = ExcelCharField(unique=True)
+                icontains = ExcelCharField(header="name")
+
+                class Meta:
+                    workbook = str(path)
+                    sheet = "Products"
+                    header_row = 1
+                    key = "sku"
+
+        Product.sync_excel()
+
+        @cached(cache="dependency")
+        def alpha_count() -> int:
+            return Product.filter(icontains__exact="Alpha").count()
+
+        self.assertEqual(alpha_count(), 1)
+        set_product_workbook_value(path, "SKU-1", "Gamma")
+        Product.sync_excel()
+        self.assertEqual(alpha_count(), 0)
+        self.assertEqual(Product.filter(icontains="Alphabet").count(), 1)
+        self.assertEqual(Product.exclude(icontains="Gamma").count(), 1)
+        self.assertEqual(Product.filter(icontains__icontains="ALPH").count(), 1)
+
     def test_excel_case_insensitive_lookup_invalidates_changed_membership(self) -> None:
         path = self.temp_path("products.xlsx")
         write_product_workbook(path, [["SKU-1", "Alpha"], ["SKU-2", "Beta"]])

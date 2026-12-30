@@ -255,7 +255,7 @@ def lookup_spec_from_key(lookup: str) -> LookupSpec:
     """Split a dependency lookup into an attribute path and lookup operator."""
     parts = tuple(lookup.split("__"))
     tail = parts[-1]
-    if tail in SUPPORTED_LOOKUP_OPERATORS - {"eq"}:
+    if len(parts) > 1 and tail in SUPPORTED_LOOKUP_OPERATORS - {"eq"}:
         return LookupSpec(
             lookup=lookup,
             attr_path=parts[:-1],
