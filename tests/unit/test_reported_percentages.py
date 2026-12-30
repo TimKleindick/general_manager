@@ -546,6 +546,44 @@ def test_ambiguous_or_negated_change_is_not_confirmed_by_matching_magnitude(text
         check_comparison(text, change="8.125")
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A liegt auf der Schwelle, B mit 72 % darunter.",
+        "Die Auslastung liegt mit **72 %** darüber.",
+        "Die Quote liegt bei rund 72 Prozent darunter.",
+        "Mit 72 % unter der Grenze.",
+        "The rate is at 72% above the threshold.",
+    ],
+)
+def test_level_in_a_comparison_needs_a_level_not_a_change(text):
+    from general_manager.chat.planned.reported_percentages import UnsupportedPercentage
+
+    check_comparison(text, change=None, level=72)
+    for change in (-72, 72):
+        with pytest.raises(UnsupportedPercentage):
+            check_comparison(text, change=change, level=63)
+
+
+@pytest.mark.parametrize(
+    ("text", "change"),
+    [
+        ("Die Menge liegt 72 % darunter.", -72),
+        ("Die Menge liegt 72 % darüber.", 72),
+        ("Wir rechnen mit 72 % weniger als zuvor.", -72),
+        ("Wir rechnen mit 72 % mehr als zuvor.", 72),
+    ],
+)
+def test_distance_and_change_words_still_need_a_signed_change(text, change):
+    from general_manager.chat.planned.reported_percentages import UnsupportedPercentage
+
+    check_comparison(text, change=change, level=None)
+    with pytest.raises(UnsupportedPercentage):
+        check_comparison(text, change=None, level=72)
+    with pytest.raises(UnsupportedPercentage):
+        check_comparison(text, change=-change, level=72)
+
+
 def test_levels_and_markdown_lists_preserve_unsigned_observations():
     for text in (
         "- **72 %**",

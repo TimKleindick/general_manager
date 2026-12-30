@@ -350,7 +350,9 @@ Use `percentage_change_paths` for the subset of those fields that express
 signed relative changes. The same rounding and citation checks apply.
 For example, a cited change of −8 percent can support either “−8 %” or
 “8 % unter dem Vorjahreswert”. Phrases like “sank um 8 %” also indicate
-a decrease. A directional comparison or an explicit change label such
+a decrease. “Mit 72 % darunter” states an observed level below a threshold
+and needs level evidence. “72 % darunter” and “mit 72 % weniger” express
+a relative decrease. A directional change or an explicit change label such
 as “Veränderung” needs a cited change field. A transition such as
 “von 72 % auf 65 %” needs evidence for both observed levels. A utilization
 level on its own, a user-supplied threshold, or an
