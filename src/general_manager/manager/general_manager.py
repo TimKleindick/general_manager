@@ -645,6 +645,7 @@ class GeneralManager(metaclass=GeneralManagerMeta):
         from django.db import router
         from general_manager.cache.data_change_context import (
             current_data_change_transaction,
+            record_prepared_values,
         )
 
         alias = context.database_alias
@@ -659,6 +660,7 @@ class GeneralManager(metaclass=GeneralManagerMeta):
             )
             raise NotImplementedError(message)
         cls.prepare_write(context, values)
+        record_prepared_values(values)
 
     @classmethod
     @_validate_rule_templates_before_public_use

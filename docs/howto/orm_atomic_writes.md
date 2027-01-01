@@ -168,7 +168,10 @@ If a writable ORM manager needs to derive values from a transaction-local
 query, override `prepare_write` instead of wrapping CRUD. The optional hook
 runs after GeneralManager opens its write transaction and emits the
 pre-data-change signal, but before CRUD permissions and validation evaluate
-the resulting payload.
+the resulting payload. The pre-change signal receives the input fields.
+After a successful write, the post-change signal and its workflow bridge
+receive the prepared fields, including additions and replacements, with
+removed fields omitted. Normal no-op suppression still applies.
 
 ```python
 from general_manager.manager.write_context import ManagerWriteContext
@@ -201,8 +204,11 @@ A Django relation receiver triggered by manager persistence can use
 `current_manager_write()` from the same module and check `manager_class` (and,
 for an update, the instance) before using its actor. A nested manager write has
 its own actor, even if it is `None`; actor context is restored on completion or
-error. The operation context is not available in pre/post data-change
-receivers, arbitrary direct ORM writes, or work deferred until commit.
+error. Pre/post data-change receivers run outside their own write's
+binding. In a nested write they can see the outer write, as can direct ORM
+calls within that outer scope. A direct ORM call does not establish a new
+manager context. Do not infer the actor of an unrelated operation from an
+ambient context or rely on it in deferred callbacks.
 
 An opted-in `create_many()` manager with custom write preparation uses the
 canonical per-record path so the hook and its permission checks are not

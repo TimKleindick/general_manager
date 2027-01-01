@@ -182,3 +182,72 @@ class ManagerWritePreparationTests(GeneralManagerTransactionTestCase):
             self.assertEqual(item.label, "sequence")
             self.assertEqual(observations, ["55P03"])  # lock_not_available
             self.assertIsNone(worker.submit(competing_lock).result(timeout=10))
+
+    def test_workflow_receives_prepared_fields_and_nested_signals_keep_outer_context(
+        self,
+    ):
+        from unittest.mock import patch
+
+        from general_manager.cache.signals import post_data_change, pre_data_change
+        from general_manager.manager.write_context import current_manager_write
+        from general_manager.workflow.event_registry import (
+            InMemoryEventRegistry,
+            configure_event_registry,
+            get_event_registry,
+        )
+        from general_manager.workflow.signal_bridge import (
+            connect_workflow_signal_bridge,
+            disconnect_workflow_signal_bridge,
+        )
+
+        events = []
+        registry = InMemoryEventRegistry()
+        self.addCleanup(configure_event_registry, get_event_registry())
+        for name in ("manager_created", "manager_updated"):
+            registry.register(
+                name, handler=events.append, registration_id=f"prepared-{name}"
+            )
+        connect_workflow_signal_bridge(registry=registry)
+        self.addCleanup(disconnect_workflow_signal_bridge)
+        nested = []
+        inputs = []
+
+        def observe(sender, signal, **kwargs):
+            context = current_manager_write()
+            if sender is self.Audit:
+                nested.append((signal, context.manager_class, context.action))
+            elif sender is self.Item and signal is pre_data_change:
+                inputs.append((kwargs["label"], kwargs["draft"]))
+
+        for signal in (pre_data_change, post_data_change):
+            signal.connect(observe, weak=False)
+            self.addCleanup(signal.disconnect, observe)
+
+        def prepare(cls, context, values):
+            values["label"] = values.pop("draft")
+            values["actor"] = 1 if context.action == "create" else 2
+            self.Audit.create(name=context.action, ignore_permission=True)
+
+        with patch.object(self.Item, "prepare_write", classmethod(prepare)):
+            item = self.Item.create(
+                label="input", draft="first", ignore_permission=True
+            )
+            item.update(label="other", draft="second", ignore_permission=True)
+
+        self.assertEqual(inputs, [("input", "first"), ("other", "second")])
+        self.assertEqual(
+            nested,
+            [
+                (signal, self.Item, action)
+                for action in ("create", "update")
+                for signal in (pre_data_change, post_data_change)
+            ],
+        )
+        self.assertEqual(events[0].payload["values"], {"name": "create"})
+        self.assertEqual(events[1].payload["values"], {"label": "first", "actor": 1})
+        self.assertEqual(events[2].payload["values"], {"name": "update"})
+        changes = events[3].payload["changes"]
+        self.assertEqual(
+            {k: v["new"] for k, v in changes.items()}, {"label": "second", "actor": 2}
+        )
+        self.assertEqual((item.label, item.actor), ("second", 2))
