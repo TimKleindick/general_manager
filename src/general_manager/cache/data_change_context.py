@@ -170,6 +170,7 @@ class DataChangeOutcome:
 
     interface: object
     unchanged: bool = False
+    prepared_values: dict[str, object] | None = None
 
 
 _operation_outcome: ContextVar[DataChangeOutcome | None] = ContextVar(
@@ -203,3 +204,10 @@ def mark_data_change_unchanged(interface: object) -> None:
     outcome = _operation_outcome.get()
     if outcome is not None and outcome.interface is interface:
         outcome.unchanged = True
+
+
+def record_prepared_values(values: dict[str, object]) -> None:
+    """Snapshot prepared fields for this operation's post-change receivers."""
+    outcome = _operation_outcome.get()
+    if outcome is not None:
+        outcome.prepared_values = values.copy()

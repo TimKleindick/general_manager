@@ -24,6 +24,27 @@ from general_manager.cache.data_change_context import (
 from general_manager.as_of import reject_historical_mutation
 from general_manager.logging import get_logger
 
+_SIGNAL_ARGUMENTS = frozenset(
+    {
+        "sender",
+        "signal",
+        "instance",
+        "action",
+        "previous_instance",
+        "identification",
+        "old_relevant_values",
+    }
+)
+_WRITE_METADATA = frozenset(
+    {
+        "creator_id",
+        "history_comment",
+        "ignore_permission",
+        "change_context",
+        "database_alias",
+    }
+)
+
 post_data_change = Signal()
 
 pre_data_change = Signal()
@@ -242,23 +263,10 @@ def data_change(
             validate_create_many_history(getattr(interface, "_model", None))
         change_context: dict[str, object] = {}
         signal_kwargs = {
-            **{
-                key: value
-                for key, value in kwargs.items()
-                if key
-                not in {
-                    "sender",
-                    "signal",
-                    "instance",
-                    "action",
-                    "previous_instance",
-                    "identification",
-                    "old_relevant_values",
-                }
-            },
-            "change_context": change_context,
-            "database_alias": database_alias,
+            key: value for key, value in kwargs.items() if key not in _SIGNAL_ARGUMENTS
         }
+        signal_kwargs["change_context"] = change_context
+        signal_kwargs["database_alias"] = database_alias
 
         primary_exc: BaseException | None = None
         completed = False
@@ -360,6 +368,22 @@ def data_change(
                     identification = pre_identification
 
                 if not outcome.unchanged:
+                    if outcome.prepared_values is not None:
+                        # Rebuild the payload so removed fields stay out. Keep
+                        # metadata from the original call and signal wrapper.
+                        signal_kwargs = {
+                            **{
+                                k: v
+                                for k, v in signal_kwargs.items()
+                                if k in _WRITE_METADATA
+                            },
+                            **{
+                                k: v
+                                for k, v in outcome.prepared_values.items()
+                                if k not in _SIGNAL_ARGUMENTS
+                                and k not in _WRITE_METADATA
+                            },
+                        }
                     post_data_change.send(
                         sender=sender,
                         instance=instance,
