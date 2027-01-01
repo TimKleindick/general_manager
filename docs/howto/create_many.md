@@ -2,7 +2,7 @@
 
 `Manager.create_many()` imports an iterable through the ORM create path. It
 preserves create permissions, normalization, model validation and business rules,
-model save hooks, history, and per-record lifecycle events. Each batch is atomic:
+model save hooks, configured history, and per-record lifecycle events. Each batch is atomic:
 a failed record rolls back the other records and history in that batch.
 
 The examples assume an existing writable `Product` manager with `sku` and
@@ -156,6 +156,10 @@ The SQL path is deliberately conservative:
 | History | An untracked model, or the default database-aware history configuration without custom attribution, timestamps, persistence, or history receivers |
 | Observers | Known framework receivers and public batch refresh registrations; arbitrary row or transaction-lifecycle receivers fall back |
 
+Managers that customize [`prepare_write()`](orm_atomic_writes.md#derive-values-without-overriding-create-or-update)
+use per-record creation so each prepared payload passes through permission
+checks and validation.
+
 The SQL path inserts only source rows for untracked models. Do not pass a
 `history_comment` for an untracked model; the canonical path still rejects it.
 
@@ -168,7 +172,7 @@ be associated with one row retains the batch range and original exception;
 SQL imports accept model field assignments. Pass measurements as normal field
 values (for example, `"1.5 t"`), not as manually prepared backing columns. The
 field converts and validates the input through its normal descriptor, and bulk
-SQL writes the resulting value and unit to both the source and history tables.
+SQL writes the resulting value and unit to the source row and, when tracked, its history row.
 Custom field subclasses still need the canonical path. A payload assigning model methods
 or other non-field attributes raises an indexed `CreateManyUnsupportedError`;
 disable `BulkCreate.enabled` to retain canonical attribute-assignment behavior.
@@ -237,7 +241,7 @@ generation. This timing API does not itself implement a cache publication barrie
 ## Supported create behavior
 
 The canonical fallback uses per-record persistence within each batch. Eligible
-opted-in managers use SQL bulk insertion for source records and their history.
+opted-in managers bulk insert source records and any configured history.
 The SQL path validates before insertion and obtains IDs from the database's
 returned rows. Framework consumers that need a manager receive one backed by
 the persisted row, without a per-record database readback. Returned results

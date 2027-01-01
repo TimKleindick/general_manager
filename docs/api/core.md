@@ -88,11 +88,15 @@ contract are documented in the [Interface API reference](interface.md).
 immutable `BulkCreateEligibility(eligible: bool, reasons: tuple[str, ...])`
 snapshot without consuming records. SQL batching requires explicit manager
 `BulkCreate` declarations and compatible validation, models, and receivers;
-ineligible managers retain canonical persistence.
+ineligible managers retain canonical persistence. A custom
+[`prepare_write()` hook](../howto/orm_atomic_writes.md#derive-values-without-overriding-create-or-update)
+requires the per-record path. Untracked models can use SQL batching without
+a history comment.
 The built-in `MeasurementField` is supported by the eligible SQL path. Supply
 its ordinary field value, such as `"1.5 t"` or a `Measurement`, rather than
 constructing backing columns. Normal field conversion and validation apply;
-the value and unit are written to source and history rows. Custom field
+the source row stores the value and unit. Tracked models also store both
+in the history row. Custom field
 subclasses remain ineligible for SQL batching. A measurement with an invalid
 unit raises `CreateManyError` during iteration with the validation exception in
 `cause` and the input index in `failure_index` when attributable. The failed batch
