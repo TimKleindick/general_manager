@@ -3,20 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, cast
 
-from mypy.nodes import CallExpr, IndexExpr
+from mypy.nodes import CallExpr, IndexExpr, TypeInfo
 from mypy.plugin import FunctionContext, Plugin
 from mypy.types import (
     Instance,
     Type,
-    TypeVarType,
     UninhabitedType,
     get_proper_type,
 )
-
-if TYPE_CHECKING:
-    from mypy.checker import TypeChecker
 
 
 _DATABASE_INTERFACE = "general_manager.interface.interfaces.database.DatabaseInterface"
@@ -34,12 +29,12 @@ def _interface_field(context: FunctionContext) -> Type:
 
     # CheckerPluginInterface does not expose lexical scope. Supported MyPy
     # versions use TypeChecker here; fail closed if that implementation changes.
-    checker = cast("TypeChecker", context.api)
-    scope = getattr(checker, "scope", None)
-    if scope is None:
+    scope = getattr(context.api, "scope", None)
+    active_class = getattr(scope, "active_class", None)
+    if not callable(active_class):
         return context.default_return_type
-    owner = scope.active_class()
-    if owner is None or not owner.has_base(_DATABASE_INTERFACE):
+    owner = active_class()
+    if not isinstance(owner, TypeInfo) or not owner.has_base(_DATABASE_INTERFACE):
         return context.default_return_type
 
     # This field object is a schema declaration, not a model-instance value.
@@ -48,7 +43,7 @@ def _interface_field(context: FunctionContext) -> Type:
     return result.copy_modified(
         args=[
             fallback
-            if isinstance(get_proper_type(argument), (UninhabitedType, TypeVarType))
+            if isinstance(get_proper_type(argument), UninhabitedType)
             else argument
             for argument in result.args
         ]
@@ -61,7 +56,21 @@ class DatabaseInterfacePlugin(Plugin):
     def get_function_hook(
         self, fullname: str
     ) -> Callable[[FunctionContext], Type] | None:
-        if fullname.startswith("django.db.models.fields."):
+        if not fullname.startswith("django.db.models.fields."):
+            return None
+        # MyPy uses the first matching hook. django-stubs already handles
+        # field constructors, including declarations outside Django models.
+        if any(
+            entry.partition(":")[0] == "mypy_django_plugin.main"
+            for entry in self.options.plugins
+        ):
+            return None
+        symbol = self.lookup_fully_qualified(fullname)
+        if (
+            symbol
+            and isinstance(symbol.node, TypeInfo)
+            and symbol.node.has_base(_DJANGO_FIELD)
+        ):
             return _interface_field
         return None
 

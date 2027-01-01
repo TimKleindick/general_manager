@@ -89,3 +89,43 @@ def test_plugin_does_not_change_invalid_field_arguments(tmp_path: Path) -> None:
         "[call-overload]" in output or "[arg-type]" in output
     )
     assert "consumer.py:10:" in output and "[var-annotated]" in output
+
+
+def test_preserves_generic_context_explicit_arguments_and_method_scope(
+    tmp_path: Path,
+) -> None:
+    source = """\
+from typing import TypeVar, Generic, assert_type
+from django.db import models
+from general_manager.interface import DatabaseInterface
+
+T = TypeVar("T")
+class Interface(DatabaseInterface, Generic[T]):
+    typed: models.Field[T, T] = models.Field()
+    explicit = models.Field[str, str]()
+    assert_type(explicit, models.Field[str, str])
+    def method(self) -> None:
+        local = models.ForeignKey("app.Model", on_delete=models.CASCADE)
+"""
+    output, errors, status = check_source(tmp_path, source, plugin=True)
+    assert status == 1 and not errors, (output, errors)
+    assert output.count("error:") == 1, output
+    assert 'Need type annotation for "local"' in output
+
+
+def test_defers_to_django_stubs_field_hooks_in_either_order() -> None:
+    from mypy.options import Options
+    from general_manager.mypy_plugin import DatabaseInterfacePlugin
+
+    for plugins in (
+        ["general_manager.mypy_plugin", "mypy_django_plugin.main"],
+        ["mypy_django_plugin.main:plugin", "general_manager.mypy_plugin"],
+    ):
+        options = Options()
+        options.plugins = plugins
+        assert (
+            DatabaseInterfacePlugin(options).get_function_hook(
+                "django.db.models.fields.CharField"
+            )
+            is None
+        )
