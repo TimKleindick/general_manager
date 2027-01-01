@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v0.103.0 (2027-01-01)
+
+### Bug Fixes
+
+- **orm**: Reuse canonical actor resolution for untracked bulk writes
+  ([`ea4b5f9`](https://github.com/TimKleindick/general_manager/commit/ea4b5f96cd3e61bfeb8d98c517ec9b51c2ea710e))
+
+### Features
+
+- **orm**: Support create_many bulk SQL without history
+  ([`a146fe1`](https://github.com/TimKleindick/general_manager/commit/a146fe172dcf62d5acbe6f5a67efb19a99429459))
+
+
 ## v0.102.0 (2027-01-01)
 
 ### Bug Fixes
