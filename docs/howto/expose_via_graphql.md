@@ -79,6 +79,28 @@ validate inputs, broaden the exposed schema, or grant access to data. Chat
 can read descriptions from the exposed manager's schema overview and
 targeted detail without loading unrelated definitions.
 
+## Require a stored primary key
+
+For a database-backed manager whose exposed records always have persisted keys,
+opt in on the manager class. For example, add this attribute to the quickstart
+`Project` class, then restart the application so its schema is rebuilt:
+
+```python
+class Project(GeneralManager):
+    graphql_non_null_primary_key = True
+
+    # Keep the existing Interface and Permission declarations here.
+```
+
+The generated record type can now expose its concrete, non-null scalar primary
+key as `ID!`. A separate read restriction on the key, delegated permissions, or
+an unknown permission implementation keeps the key nullable. Check the actual
+schema using the [introspection recipe](../examples/graphql_queries.md#inspect-a-required-primary-key).
+Review typed clients after opting in: the field's nullability may change. The
+option does not grant read or write access. In particular, a successful write
+can return a null record when the actor cannot read that record. See the
+[complete contract](../api/graphql.md#required-primary-key-outputs).
+
 ## Declare computed GraphQL properties
 
 Use `@graph_ql_property` on a manager method with a return type hint. Access it

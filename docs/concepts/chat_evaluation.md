@@ -6,6 +6,12 @@ scripted conversation follows the production scheduler. They cannot establish
 that a live model gathers the right population or answers correctly. A live run
 needs a known source, case selection, model configuration and complete outcomes.
 
+The source-checkout structural harness defaults to the `sol-terra` role
+configuration: Sol/high plans and Terra/medium handles the remaining roles.
+Offline scripts exercise scheduler infrastructure without calling these models;
+the installed evaluator and production provider settings are unchanged. See
+the [offline recipe](../examples/chat_eval_cli.md#run-the-source-checkout-harness-offline).
+
 ## Choose the appropriate entry point
 
 | Entry point | What it measures | Where it runs |
