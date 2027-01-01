@@ -98,10 +98,27 @@ class BulkSqlCreateWithoutHistoryTests(GeneralManagerTransactionTestCase):
         self.assertIn(self.ItemModel._meta.db_table, inserts[0])
         self.assertEqual(self.ItemModel.objects.count(), 2)
 
+    def test_untracked_actor_uses_the_user_manager_once_per_batch(self) -> None:
+        users = get_user_model()._default_manager
+        actor = users.create_user(username="untracked-actor")
+        manager = users.db_manager("default")
+        with (
+            patch.object(users, "db_manager", return_value=manager),
+            patch.object(manager, "get", wraps=manager.get) as resolve,
+        ):
+            list(
+                self.Item.create_many(
+                    [{"name": "one"}, {"name": "two"}],
+                    creator_id=actor.pk,
+                    ignore_permission=True,
+                )
+            )
+        resolve.assert_called_once_with(pk=actor.pk)
+
     def test_create_many_rejects_unknown_actor_without_history(self) -> None:
-        actor = get_user_model().objects.create_user(username="deleted-operator")
-        missing_actor_id = actor.pk
-        actor.delete()
+        # Deleting a user traverses unrelated, dynamically registered test models.
+        missing_actor_id = -1
+        self.assertFalse(get_user_model().objects.filter(pk=missing_actor_id).exists())
         with self.assertRaises(CreateManyError) as raised:
             list(
                 self.Item.create_many(

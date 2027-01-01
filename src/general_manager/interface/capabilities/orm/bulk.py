@@ -35,6 +35,7 @@ from general_manager.interface.capabilities.orm.mutations import (
     OrmCreateCapability,
     OrmMutationCapability,
     OrmValidationCapability,
+    _assign_history_actor,
 )
 from general_manager.interface.capabilities.orm.support import (
     OrmPersistenceSupportCapability,
@@ -720,13 +721,13 @@ def create_many_with_bulk_sql(
             _assert_no_many_to_many(many)
             _assert_model_field_assignment_keys(model, simple)
             instance = mutation.assign_simple_attributes(interface, model(), simple)
+            if not tracks_history:
+                # Share canonical manager resolution and the batch actor cache.
+                _assign_history_actor(
+                    instance, creator_id=creator_id, database_alias=database_alias
+                )
             if model_has_field(instance, "changed_by"):
                 cast(Any, instance).changed_by_id = creator_id
-            elif not tracks_history and creator_id is not None and index == 0:
-                # The canonical writer resolves an explicit actor even without history.
-                get_user_model()._default_manager.using(database_alias).get(
-                    pk=creator_id
-                )
             _validate_scalar_values(instance)
             instances.append(instance)
         except BaseException as error:
