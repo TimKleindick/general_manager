@@ -36,8 +36,15 @@ module = [
 follow_imports = "silent"
 ```
 
-Add the plugin to (rather than replace) any existing plugin list. If another
-plugin handles the same constructor, MyPy's plugin ordering applies.
+Keep existing plugins in the list. With `mypy_django_plugin.main` enabled,
+GeneralManager defers to django-stubs for field constructors in either order
+so normal Django models keep their descriptor types. Installing django-stubs
+alone does not activate its plugin. For other overlapping hooks, MyPy uses
+the first matching plugin.
+
+The fallback is `object` for unresolved field parameters. This does not infer
+a manager's domain type from a relation string. Explicit type arguments and
+generic annotations such as `models.Field[T, T]` remain intact.
 
 The hook is limited to inferred Django field constructors in the class body of
 `DatabaseInterface` subclasses. It preserves constructor validation, explicit

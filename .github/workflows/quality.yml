@@ -58,7 +58,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[file-upload-image]"
           pip install pytest pytest-django pytest-cov meilisearch==0.40.0
-          pip install -r requirements/chat-eval.txt
+          pip install -r requirements/chat-eval.txt -r requirements/typing.txt
 
       - name: Run core tests
         env:
