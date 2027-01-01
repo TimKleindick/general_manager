@@ -2,6 +2,24 @@
 
 <!-- version list -->
 
+## v0.102.0 (2027-01-01)
+
+### Bug Fixes
+
+- **orm**: Publish prepared fields to post-change workflows
+  ([`b65d060`](https://github.com/TimKleindick/general_manager/commit/b65d060a744fd5ed65e6ab612b58ff4345a93174))
+
+### Features
+
+- **orm**: Support transactional manager write preparation
+  ([`8112ebd`](https://github.com/TimKleindick/general_manager/commit/8112ebd889b2784dded9bd7dc134cfed5b42674e))
+
+### Testing
+
+- **orm**: Verify write preparation rollback and lock lifetime across connections
+  ([`edaa9b1`](https://github.com/TimKleindick/general_manager/commit/edaa9b18b0ecd6174bce0a421c9008ae4eea5e5c))
+
+
 ## v0.101.0 (2027-01-01)
 
 ### Bug Fixes
