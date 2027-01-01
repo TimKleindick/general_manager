@@ -143,7 +143,10 @@ evidence. A limited page alone does not establish full population coverage. If
 the required field is unavailable, report the limitation instead of ordering by
 a proxy. Two consecutive tool rounds with a successful read in each stop
 with `manager_unresolved` if all calls and results repeat and neither round
-adds evidence or links. A new validation result resets the counter.
+adds evidence, creates links or restores schema freshness. Even an identical
+schema read resets the counter if it restores a snapshot invalidated by
+another task and that snapshot remains current. A new validation result
+also resets the counter.
 Change the read only when there is a meaningful correction.
 
 ## Query an observed root
