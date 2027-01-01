@@ -22,6 +22,10 @@ def _interface_field(context: FunctionContext) -> Type:
     result = get_proper_type(context.default_return_type)
     if not isinstance(result, Instance) or not result.type.has_base(_DJANGO_FIELD):
         return context.default_return_type
+    # MyPy can still mark Never as ambiguous when an assignment supplies
+    # the expected type. Leave all contextually typed calls to MyPy.
+    if context.api.type_context[-1] is not None:
+        return context.default_return_type
     if isinstance(context.context, CallExpr) and isinstance(
         context.context.callee, IndexExpr
     ):
@@ -38,12 +42,14 @@ def _interface_field(context: FunctionContext) -> Type:
         return context.default_return_type
 
     # This field object is a schema declaration, not a model-instance value.
-    # Keep any generics MyPy could infer; fill only uninferred placeholders.
+    # Only ambiguous bottom types are inference holes. A concrete Never can
+    # come from a type alias or from the expected assignment type.
     fallback = context.api.named_generic_type("builtins.object", [])
     return result.copy_modified(
         args=[
             fallback
-            if isinstance(get_proper_type(argument), UninhabitedType)
+            if isinstance(proper := get_proper_type(argument), UninhabitedType)
+            and proper.ambiguous
             else argument
             for argument in result.args
         ]

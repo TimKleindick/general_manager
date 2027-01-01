@@ -16,6 +16,10 @@ plugins = ["general_manager.mypy_plugin"]
 With the plugin enabled, write ordinary Django declarations inside the interface:
 
 ```python
+from django.db import models
+from general_manager import DatabaseInterface
+
+
 class Interface(DatabaseInterface):
     todo = models.ForeignKey("todo.Todo", on_delete=models.CASCADE)
     seen_at = models.DateTimeField(null=True, blank=True)
@@ -23,11 +27,14 @@ class Interface(DatabaseInterface):
 
 Use a normal MyPy import mode so the real `DatabaseInterface` base is resolved.
 If your project uses `follow_imports = "skip"`, allow these modules to be
-followed without reporting their internal diagnostics:
+followed without reporting their internal diagnostics. This covers both the
+root import above and `from general_manager.interface import DatabaseInterface`:
 
 ```toml
 [[tool.mypy.overrides]]
 module = [
+  "general_manager",
+  "general_manager._types.general_manager",
   "general_manager.interface",
   "general_manager.interface.interfaces",
   "general_manager.interface.interfaces.database",
@@ -44,7 +51,8 @@ the first matching plugin.
 
 The fallback is `object` for unresolved field parameters. This does not infer
 a manager's domain type from a relation string. Explicit type arguments and
-generic annotations such as `models.Field[T, T]` remain intact.
+generic annotations such as `models.Field[T, T]` remain intact. A `Never`
+argument supplied through a type alias or an assignment annotation is preserved.
 
 The hook is limited to inferred Django field constructors in the class body of
 `DatabaseInterface` subclasses. It preserves constructor validation, explicit

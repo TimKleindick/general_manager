@@ -1,6 +1,7 @@
 """Integration contracts for the opt-in DatabaseInterface MyPy plugin."""
 
 from pathlib import Path
+import re
 
 from mypy import api
 
@@ -95,13 +96,19 @@ def test_preserves_generic_context_explicit_arguments_and_method_scope(
     tmp_path: Path,
 ) -> None:
     source = """\
-from typing import TypeVar, Generic, assert_type
+from typing import TypeVar, Generic, Never, assert_type
 from django.db import models
 from general_manager.interface import DatabaseInterface
 
 T = TypeVar("T")
+ReadOnly = models.Field[Never, str]
 class Interface(DatabaseInterface, Generic[T]):
     typed: models.Field[T, T] = models.Field()
+    contextual: models.Field[Never, Never] = models.Field()
+    aliased = ReadOnly()
+    assert_type(aliased, models.Field[Never, str])
+    direct = models.Field[Never, str]()
+    assert_type(direct, models.Field[Never, str])
     explicit = models.Field[str, str]()
     assert_type(explicit, models.Field[str, str])
     def method(self) -> None:
@@ -129,3 +136,39 @@ def test_defers_to_django_stubs_field_hooks_in_either_order() -> None:
             )
             is None
         )
+
+
+def test_documented_skip_overrides_resolve_both_public_imports(tmp_path: Path) -> None:
+    guide = (ROOT / "docs/howto/type_database_interface_fields.md").read_text(
+        encoding="utf-8"
+    )
+    settings, overrides = re.findall(r"```toml\n(.*?)```", guide, re.DOTALL)
+    config = tmp_path / "pyproject.toml"
+    config.write_text(
+        settings
+        + 'follow_imports = "skip"\n'
+        + f'mypy_path = ["{(ROOT / "src").as_posix()}"]\n'
+        + overrides,
+        encoding="utf-8",
+    )
+    source = re.findall(r"```python\n(.*?)```", guide, re.DOTALL)[0]
+    root = tmp_path / "root_consumer.py"
+    interface = tmp_path / "interface_consumer.py"
+    root.write_text(source, encoding="utf-8")
+    interface.write_text(
+        source.replace(
+            "from general_manager import", "from general_manager.interface import"
+        ),
+        encoding="utf-8",
+    )
+    output, errors, status = api.run(
+        [
+            "--config-file",
+            str(config),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            str(root),
+            str(interface),
+        ]
+    )
+    assert status == 0, (output, errors)
