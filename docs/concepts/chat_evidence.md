@@ -114,8 +114,9 @@ A planned query requirement can declare `query_field` with the exact root
 string or a structured selection. For a field on one named to-one relation,
 include `relation` in the binding and select the scalar inside that relation.
 For example, `{"manager": "Project", "relation": "owner", "field": "code"}`
-requires `{"owner": ["code"]}` in the selection. Each returned row must contain
-a non-null scalar at the declared path.
+accepts either `{"owner": ["code"]}` or `{"field": "owner", "fields": ["code"]}`
+in the selection. Each returned row must contain a non-null scalar at the
+declared path.
 
 Only a direct field can specify `direction` (`ASC` or `DESC`). The first native
 `orderBy` term must then match the declared field and direction. GraphQL treats a single `orderBy`
