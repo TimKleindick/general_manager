@@ -109,12 +109,16 @@ A deadline during an in-flight call can still leave usage unreported.
 
 ## Exact query fields
 
-A planned query requirement can declare `query_field` with its exact GraphQL
-`manager` and direct scalar `field`, plus `direction` (`ASC` or `DESC`) when the
-first native `orderBy` term matters. To satisfy the requirement, a read must
-explicitly select that field at the top level, match the declared primary order
-if any, and return a non-null scalar in that field on each row. String and
-structured direct selections are equivalent. GraphQL treats a single `orderBy`
+A planned query requirement can declare `query_field` with the exact root
+`manager` and scalar `field`. Select a direct field at the top level using a
+string or a structured selection. For a field on one named to-one relation,
+include `relation` in the binding and select the scalar inside that relation.
+For example, `{"manager": "Project", "relation": "owner", "field": "code"}`
+requires `{"owner": ["code"]}` in the selection. Each returned row must contain
+a non-null scalar at the declared path.
+
+Only a direct field can specify `direction` (`ASC` or `DESC`). The first native
+`orderBy` term must then match the declared field and direction. GraphQL treats a single `orderBy`
 object as a one-item list and uses `ASC` when the term omits `direction`. A
 complete empty read is still evidence. Results with another field, sort, or a
 missing value can guide the executor but cannot satisfy that requirement. A

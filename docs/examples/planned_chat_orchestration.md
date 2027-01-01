@@ -141,8 +141,10 @@ read selects `shippedAt` and passes `arguments={"orderBy": {"field":
 "shippedAt", "direction": "DESC"}}`; it must still gather and select eligible
 evidence. A limited page alone does not establish full population coverage. If
 the required field is unavailable, report the limitation instead of ordering by
-a proxy. Repeated reads without new evidence or links eventually stop with
-`manager_unresolved`; change the read only when there is a meaningful correction.
+a proxy. Two consecutive tool rounds with a successful read in each stop
+with `manager_unresolved` if all calls and results repeat and neither round
+adds evidence or links. A new validation result resets the counter.
+Change the read only when there is a meaningful correction.
 
 ## Query an observed root
 

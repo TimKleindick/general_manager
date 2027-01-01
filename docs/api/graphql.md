@@ -33,11 +33,14 @@ computed identifiers and calculation/request inputs are unaffected.
 
 This changes schema nullability, so regenerate schema-derived clients and
 check assumptions when opting in. It does not change write or read permissions.
-When a generated required-key record is unreadable, a singular relation or
-direct record field in a GraphQL output value or mutation resolves to `null`.
-An authorized generated or custom mutation may therefore return `success:
-true` with a null record. The setting does not introduce a dedicated exception;
-normal GraphQL errors and permission checks still apply. See the
+An unreadable required-key record resolves to `null` on a nullable singular
+relation or a nullable direct record field of an output value or mutation.
+An authorized mutation can therefore return `success: true` with a null record.
+In a `GraphQLType`, use `record: Project | None` to allow that outcome.
+With `record: Project`, the non-null wrapper prevents the early record check.
+Selecting an unreadable required ID then raises a GraphQL error and propagates
+null to the nearest nullable parent. Selecting only nullable fields may return
+an object with null fields. See the
 [concept](../concepts/graphql/schema_autogen.md#identity-fields),
 [setup guide](../howto/expose_via_graphql.md#require-a-stored-primary-key), and
 [introspection recipe](../examples/graphql_queries.md#inspect-a-required-primary-key).
