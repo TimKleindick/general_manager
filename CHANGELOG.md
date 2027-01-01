@@ -2,6 +2,68 @@
 
 <!-- version list -->
 
+## v0.101.0 (2027-01-01)
+
+### Bug Fixes
+
+- Validate chat evidence and preserve authorized GraphQL reads
+  ([`3f77f82`](https://github.com/TimKleindick/general_manager/commit/3f77f828dddaa97a4daa54d610da2ed86e1a7918))
+
+- **chat**: Clarify direct sum execution guidance
+  ([`e1af4f8`](https://github.com/TimKleindick/general_manager/commit/e1af4f8ccf32a99a8784495d1a96d030a0dbde4e))
+
+- **chat**: Distinguish percentage levels from relative distances
+  ([`e9adef3`](https://github.com/TimKleindick/general_manager/commit/e9adef3abcd9400ca96dc636a6ab7fdfb0fb3980))
+
+- **chat**: Keep generated schema context compact
+  ([`5167594`](https://github.com/TimKleindick/general_manager/commit/5167594255704319f7f0876d9ea687f6a0d02eef))
+
+- **chat**: Keep legacy tool instructions out of planned requests
+  ([`b6b3816`](https://github.com/TimKleindick/general_manager/commit/b6b3816f6eefc3cb9f6b4e5c29d8e581424c3d55))
+
+- **chat**: Verify and reuse exact evidence for planned answers
+  ([`7e3659e`](https://github.com/TimKleindick/general_manager/commit/7e3659e650cdc4028b22bd89170d3a6333645671))
+
+- **graphql**: Align group descriptions and reference authorization
+  ([`89db7bd`](https://github.com/TimKleindick/general_manager/commit/89db7bdf2380e88f05a680cad8349b196310e467))
+
+- **lookup**: Match bare Excel fields by exact name
+  ([`932b200`](https://github.com/TimKleindick/general_manager/commit/932b200dff10131ab274713df907e53156191aa3))
+
+- **orm**: Resolve lazy manager relations for delegated reads
+  ([`b9ce9aa`](https://github.com/TimKleindick/general_manager/commit/b9ce9aaaa1f4dcdb63f4c35db6c950f104749ea5))
+
+### Documentation
+
+- **agents**: Consolidate repository workflow guidance
+  ([`7a50955`](https://github.com/TimKleindick/general_manager/commit/7a50955c0c8faa5708867028e052407f312c177b))
+
+### Features
+
+- **chat**: Preserve scoped evidence across lookups, calculations and synthesis
+  ([`4f4b765`](https://github.com/TimKleindick/general_manager/commit/4f4b76598cbf695e8a28190ed9b7cf7152b88cee))
+
+- **chat**: Stream live execution phases
+  ([`07ec48b`](https://github.com/TimKleindick/general_manager/commit/07ec48bc04f1bec40c761c832f0c8a94ce16af97))
+
+- **chat**: Surface local GraphQL descriptions
+  ([`4d2b7c4`](https://github.com/TimKleindick/general_manager/commit/4d2b7c4ec68294abd7d1774a40c10c930220f2ad))
+
+- **chat**: Verify scoped reads, group calculations and follow-up evidence
+  ([`4889804`](https://github.com/TimKleindick/general_manager/commit/48898048c8c02e4bbd977dec443a1b3733d084d9))
+
+- **graphql**: Document generated schema contracts
+  ([`4c46b1f`](https://github.com/TimKleindick/general_manager/commit/4c46b1f7037f7038497eff03a3521072053cbcf7))
+
+### Testing
+
+- **chat**: Synchronize stage cancellation with observed usage
+  ([`b6f6a09`](https://github.com/TimKleindick/general_manager/commit/b6f6a0965bf2443f6e10092431249b7924d7730b))
+
+- **chat**: Verify safety invariants with progress events
+  ([`9e7b60a`](https://github.com/TimKleindick/general_manager/commit/9e7b60a6f8a5fec73d9afcc01d3736fe8783857f))
+
+
 ## v0.100.1 (2026-12-08)
 
 ### Bug Fixes
