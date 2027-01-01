@@ -134,3 +134,51 @@ class ManagerWritePreparationTests(GeneralManagerTransactionTestCase):
             with self.assertRaises(NotImplementedError):
                 self.Item.create(ignore_permission=True, label="normal")
         self.assertFalse(self.Item.all())
+
+    def test_postgresql_preparation_lock_lasts_through_persistence(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL row lock contract")
+
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+
+        from django.db import OperationalError, transaction
+        from django.db.models.signals import pre_save
+
+        guard = self.Audit.create(name="sequence", ignore_permission=True)
+        model = self.Audit.Interface._model
+
+        def prepare(cls, context, values):
+            locked = (
+                model.objects.using(context.database_alias)
+                .select_for_update()
+                .get(pk=guard.id)
+            )
+            values["label"] = locked.name
+
+        def competing_lock():
+            try:
+                with transaction.atomic():
+                    model.objects.select_for_update(nowait=True).get(pk=guard.id)
+            except OperationalError as exc:
+                return exc.__cause__.sqlstate
+            finally:
+                connection.close()
+            return None
+
+        observations = []
+
+        def before_save(**kwargs):
+            observations.append(worker.submit(competing_lock).result(timeout=10))
+
+        sender = self.Item.Interface._model
+        pre_save.connect(before_save, sender=sender, weak=False)
+        self.addCleanup(pre_save.disconnect, before_save, sender=sender)
+        with (
+            ThreadPoolExecutor(max_workers=1) as worker,
+            patch.object(self.Item, "prepare_write", classmethod(prepare)),
+        ):
+            item = self.Item.create(label="input", ignore_permission=True)
+            self.assertEqual(item.label, "sequence")
+            self.assertEqual(observations, ["55P03"])  # lock_not_available
+            self.assertIsNone(worker.submit(competing_lock).result(timeout=10))

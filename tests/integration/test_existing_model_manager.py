@@ -613,6 +613,43 @@ class ExistingModelMultiDatabaseIntegrationTest(GeneralManagerTransactionTestCas
         if cleanup_error is not None:
             raise cleanup_error
 
+    def test_preparation_shares_the_configured_transaction_on_create_and_update(self):
+        def prepare(cls, context, values):
+            self.assertEqual(context.database_alias, "secondary")
+            self.assertTrue(connections["secondary"].in_atomic_block)
+            self.MultiDatabaseOwner.objects.using(context.database_alias).create(
+                name=context.action
+            )
+            if context.action == "update":
+                message = "abort preparation"
+                raise ValueError(message)
+            values["name"] = "Prepared"
+
+        with (
+            patch.object(
+                self.MultiDatabaseManager, "prepare_write", classmethod(prepare)
+            ),
+            self.assertNumQueries(0, using="default"),
+        ):
+            record = self.MultiDatabaseManager.create(
+                name="Input", ignore_permission=True
+            )
+            with self.assertRaisesRegex(ValueError, "abort preparation"):
+                record.update(name="Changed", ignore_permission=True)
+
+        self.assertEqual(
+            self.MultiDatabaseRecord.objects.using("secondary").get(pk=record.id).name,
+            "Prepared",
+        )
+        self.assertEqual(
+            list(
+                self.MultiDatabaseOwner.objects.using("secondary").values_list(
+                    "name", flat=True
+                )
+            ),
+            ["create"],
+        )
+
     def test_noop_update_compares_row_and_relations_on_configured_alias(self) -> None:
         first = self.MultiDatabaseOwnerManager.create(
             name="First", ignore_permission=True
