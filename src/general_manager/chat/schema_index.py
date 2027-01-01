@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 import re
 from typing import Any
 
@@ -108,6 +108,25 @@ def find_exposed_path(from_manager: str, to_manager: str) -> list[str] | None:
     return _find_relational_path(from_manager, to_manager, index)
 
 
+def _output_paths(summary: Mapping[str, Any]) -> Iterator[tuple[str, list[str]]]:
+    """Traverse visible object fields up to each manager boundary, once per type."""
+    definitions = summary["types"]
+    pending: deque[tuple[str, list[str]]] = deque([(summary["type"], [])])
+    seen: set[str] = set()
+    while pending:
+        current, prefix = pending.popleft()
+        if current in seen:
+            continue
+        seen.add(current)
+        for name, field in definitions[current]["fields"].items():
+            nested = field["type"].strip("[]!")
+            definition = definitions[nested]
+            if definition["kind"] == "reference":
+                yield definition["manager"], [*prefix, name]
+            elif definition["kind"] == "object" and nested not in seen:
+                pending.append((nested, [*prefix, name]))
+
+
 def _find_relational_path(
     from_manager: str,
     to_manager: str,
@@ -125,11 +144,10 @@ def _find_relational_path(
         if summary is None:
             continue
 
-        for relation in summary["relations"]:
-            target = relation["target"]
+        for target, hops in _output_paths(summary):
             if target in visited:
                 continue
-            next_path = [*path, *relation["path"]]
+            next_path = [*path, *hops]
             if target == to_manager:
                 return next_path
             visited.add(target)

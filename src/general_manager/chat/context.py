@@ -108,6 +108,16 @@ async def summarize_messages_with_provider(
     return "".join(chunks).strip()
 
 
+async def prepare_planned_conversation_messages(
+    conversation: ChatConversation,
+) -> list[Message]:
+    """Load bounded durable history; each Planned phase owns its instructions."""
+    context = await sync_to_async(build_conversation_context)(
+        conversation, prefer_dialogue=True
+    )
+    return provider_messages_from_context(context)
+
+
 async def prepare_conversation_messages(
     conversation: ChatConversation,
     provider: Any,

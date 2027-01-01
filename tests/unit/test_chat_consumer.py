@@ -825,6 +825,28 @@ class ChatConsumerMessageTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    @override_settings(GENERAL_MANAGER={"CHAT": {"ttl_hours": 1}})
+    def test_open_socket_does_not_refresh_an_expired_conversation(self) -> None:
+        consumer = ChatConsumer()
+        consumer.scope = {"user": AnonymousUser(), "session": _Session("existing-key")}
+        consumer.session_key = "existing-key"
+        consumer._history_cache = [{"role": "user", "content": "expired"}]
+        consumer.conversation = ChatConversation(
+            updated_at=timezone.now() - timedelta(hours=2)
+        )
+        with (
+            patch.object(
+                consumer, "_get_persistent_conversation", return_value=None
+            ) as resume,
+            patch.object(consumer, "send_json", new=AsyncMock()),
+            patch(
+                "general_manager.chat.consumer.enforce_chat_rate_limit", return_value=1
+            ),
+        ):
+            asyncio.run(consumer.receive_json({"type": "message", "text": "hello"}))
+            resume.assert_awaited_once()
+            assert not consumer._history_cache
+
     def test_default_websocket_read_cannot_use_legacy_loop(self) -> None:
         consumer = ChatConsumer()
         consumer.scope = {"user": AnonymousUser(), "session": _Session("existing-key")}
@@ -914,13 +936,14 @@ class ChatConsumerMessageTests(unittest.TestCase):
                 patch(
                     "general_manager.chat.consumer.build_system_prompt",
                     return_value="system prompt text",
-                ),
+                ) as legacy,
             ):
                 await consumer.receive_json({"type": "message", "text": "hello"})
                 provider_task = consumer._provider_task
                 assert provider_task is not None
                 await provider_task
 
+            legacy.assert_not_called()
             events = [call.args[0] for call in send.await_args_list]
             assert [event["type"] for event in events] == [
                 "tool_call",
@@ -1285,8 +1308,9 @@ class ChatConsumerMessageTests(unittest.TestCase):
                 patch.object(
                     consumer, "send_json", new_callable=AsyncMock
                 ) as mock_send_json,
-                patch(
-                    "general_manager.chat.consumer.build_system_prompt",
+                patch.object(
+                    consumer,
+                    "_load_history",
                     side_effect=original_error,
                 ),
                 patch("general_manager.chat.consumer.emit_chat_error") as chat_error,

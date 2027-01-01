@@ -29,7 +29,11 @@ from general_manager.chat.planned.models import (
     CALCULATION_OPERATIONS,
     CalculationBinding,
 )
-from general_manager.chat.planned.calculation_scope import calculation_scope
+from general_manager.chat.planned.calculation_scope import (
+    QueryInputs,
+    calculation_scope,
+    expand_child_group_anchor,
+)
 
 
 class CalculationError(ValueError):
@@ -216,13 +220,56 @@ def calculate_evidence(
         _calculation_error("operands must be a sequence of CalculationOperand records.")
 
     resolver = _OperandResolver(store, task_id, require_linked)
+    return _calculate_with_resolver(
+        evidence_id,
+        operation,
+        operands,
+        resolver,
+        provenance=provenance,
+        call_identity=call_identity,
+        binding=binding,
+    )
+
+
+def _calculate_with_resolver(
+    evidence_id: str,
+    operation: str,
+    operands: Sequence[CalculationOperand],
+    resolver: _OperandResolver,
+    *,
+    binding: CalculationBinding | None,
+    provenance: Mapping[str, str] | None = None,
+    call_identity: str | None = None,
+) -> EvidenceRecord:
+    """Reuse only verified inputs from this task and this snapshot."""
+    store, task_id = resolver.store, resolver.task_id
     normalized_operands = list(operands)
+    if not all(isinstance(item, CalculationOperand) for item in normalized_operands):
+        _calculation_error("calculation operands must be structured records.")
+    child_reduction = (
+        binding is not None
+        and binding.value_path is not None
+        and "*" in binding.value_path
+        and binding.conversion is None
+    )
+    if child_reduction:
+        assert binding is not None
+        normalized_operands = expand_child_group_anchor(
+            normalized_operands, store, task_id, binding, inputs=resolver.inputs
+        )
     if operation == "sum_products" and (binding is None or binding.conversion is None):
         _calculation_error("sum_products evidence requires a source-bound conversion.")
     verified_scope = (
-        calculation_scope(operation, normalized_operands, store, task_id, binding)
+        calculation_scope(
+            operation,
+            normalized_operands,
+            store,
+            task_id,
+            binding,
+            inputs=resolver.inputs,
+        )
         if binding is not None
-        and (binding.conversion is not None or binding.cross_query is not None)
+        and (binding.value_path is not None or binding.cross_query is not None)
         else None
     )
     values = [resolver.resolve(operand) for operand in normalized_operands]
@@ -253,7 +300,12 @@ def calculate_evidence(
             verified_scope
             if verified_scope is not None
             else calculation_scope(
-                operation, normalized_operands, store, task_id, binding
+                operation,
+                normalized_operands,
+                store,
+                task_id,
+                binding,
+                inputs=resolver.inputs,
             )
         )
     if call_identity is None:
@@ -276,12 +328,18 @@ class _OperandResolver:
     """Re-evaluate each derived node once; no recursion or trusted model labels."""
 
     def __init__(
-        self, store: EvidenceStore, task_id: str, require_linked: bool
+        self,
+        store: EvidenceStore,
+        task_id: str,
+        require_linked: bool,
+        *,
+        inputs: QueryInputs | None = None,
     ) -> None:
         self.store = store
         self.task_id = task_id
         self.require_linked = require_linked
         self.verified: dict[str, Decimal | int] = {}
+        self.inputs = inputs or QueryInputs()
 
     def _source(self, evidence_id: str) -> EvidenceRecord:
         source = self.store.get(evidence_id)
@@ -355,7 +413,7 @@ class _OperandResolver:
                 )
             return self.verified[operand.evidence_id]
         try:
-            value = source.payload()
+            value = self.inputs.payload(source)
             for part in operand.path:
                 value = _path_value(value, part)
         except (KeyError, IndexError, TypeError) as exc:
@@ -378,7 +436,12 @@ class _OperandResolver:
             operation, operands, binding = self._derivation(source)
             if binding is not None and binding.conversion is not None:
                 if source.payload()["scope"] != calculation_scope(
-                    operation, operands, self.store, self.task_id, binding
+                    operation,
+                    operands,
+                    self.store,
+                    self.task_id,
+                    binding,
+                    inputs=self.inputs,
                 ):
                     _calculation_error(
                         "stored calculation scope does not match its sources."
@@ -394,7 +457,12 @@ class _OperandResolver:
                     and binding.conversion is None
                     and source.payload()["scope"]
                     != calculation_scope(
-                        operation, operands, self.store, self.task_id, binding
+                        operation,
+                        operands,
+                        self.store,
+                        self.task_id,
+                        binding,
+                        inputs=self.inputs,
                     )
                 ):
                     _calculation_error(

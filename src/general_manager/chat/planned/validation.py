@@ -12,6 +12,10 @@ from typing import TYPE_CHECKING, NoReturn, cast
 if TYPE_CHECKING:
     from general_manager.chat.planned.evidence import EvidenceStore
 
+from general_manager.chat.planned.clarification import (
+    PLANNER_CLARIFICATION_LANGUAGES,
+    PLANNER_CLARIFICATION_TOPICS,
+)
 from general_manager.chat.planned.contract import (
     CALCULATION_OPERATIONS,
     COMPLETION_CRITERIA_RULE,
@@ -505,8 +509,42 @@ def validate_plan(payload: object) -> ValidatedPlan:
     """Validate one complete JSON plan before any application data access."""
     _ensure_json_compatible(payload)
     mapping = _mapping(payload, "$")
+    intent = mapping.get("intent")
+    if intent == "clarification":
+        _exact_keys(mapping, _PLAN_KEYS | {"clarification"}, "$")
+        value = _mapping(mapping["clarification"], "$.clarification")
+        _exact_keys(value, frozenset({"language", "requirements"}), "$.clarification")
+        language = value["language"]
+        if (
+            not isinstance(language, str)
+            or language not in PLANNER_CLARIFICATION_LANGUAGES
+        ):
+            _invalid(
+                "Unsupported clarification language.", path="$.clarification.language"
+            )
+        requirements = value["requirements"]
+        if (
+            not isinstance(requirements, list)
+            or len(requirements) != 1
+            or requirements[0] not in PLANNER_CLARIFICATION_TOPICS
+        ):
+            _invalid(
+                "Unsupported planner clarification.",
+                path="$.clarification.requirements",
+            )
+        if mapping["tasks"] != []:
+            _invalid(
+                "Clarification plans cannot contain tasks.",
+                path="$.tasks",
+                expected="[]",
+            )
+        return ValidatedPlan(
+            intent="clarification",
+            tasks=(),
+            clarification_language=language,
+            clarification_topic=requirements[0],
+        )
     _exact_keys(mapping, _PLAN_KEYS, "$")
-    intent = mapping["intent"]
     if not isinstance(intent, str) or intent not in _INTENTS:
         _invalid(
             "Unsupported intent.",

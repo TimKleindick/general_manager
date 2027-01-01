@@ -11,7 +11,7 @@ from typing import Any, TYPE_CHECKING, cast
 from graphql import Undefined
 
 from general_manager.chat.graphql_contract import (
-    capture_manager_contract,
+    _manager_contract_view,
     runtime_schema,
     argument_name,
 )
@@ -61,7 +61,7 @@ def capture_query_schema_witness(manager: object) -> dict[str, str]:
             current = pending.pop()
             if current in result:
                 continue
-            full, snapshot = capture_manager_contract(current)
+            full, snapshot = _manager_contract_view(current)
             if full is None or not snapshot:
                 return {}
             result[current] = snapshot
@@ -72,7 +72,7 @@ def capture_query_schema_witness(manager: object) -> dict[str, str]:
                 if definition.get("kind") == "reference":
                     pending.append(definition["manager"])
         if any(
-            capture_manager_contract(name)[1] != snapshot
+            _manager_contract_view(name)[1] != snapshot
             for name, snapshot in result.items()
         ):
             return {}

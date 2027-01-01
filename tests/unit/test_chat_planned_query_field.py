@@ -212,3 +212,53 @@ def test_dynamic_admission_revalidates_runtime_field_bindings(kind):
     with pytest.raises(PlanValidationError) as error:
         validate_dynamic_children(parent, {"children": []}, ())
     assert error.value.path == "$.requirements[0].query_field"
+
+
+@pytest.mark.parametrize(
+    ("fields", "data", "expected"),
+    [
+        ([{"owner": ["code"]}], [{"owner": {"code": "p"}}], True),
+        ([{"field": "owner", "fields": ["code"]}], [{"owner": {"code": "p"}}], True),
+        ([{"owner": ["code"]}], [], True),
+        (["code"], [{"code": "p", "owner": {"code": "p"}}], False),
+        ([{"other": ["code"]}], [{"owner": {"code": "p"}}], False),
+        ([{"owner": ["name"]}], [{"owner": {"code": "p"}}], False),
+        ([{"owner": ["code"]}], [{"code": "p"}], False),
+        ([{"owner": ["code"]}], [{"owner": {"code": None}}], False),
+        ([{"owner": ["code"]}], [{"owner": {"code": "p"}}, {"owner": {}}], False),
+        ([{"owner": ["code"]}], [{"owner": [{"code": "p"}]}], False),
+        ([{"owner": ["code"], "other": []}], [{"owner": {"code": "p"}}], False),
+        (
+            [{"field": "owner", "fields": ["code"], "arguments": False}],
+            [{"owner": {"code": "p"}}],
+            False,
+        ),
+    ],
+)
+def test_one_exact_related_scalar_must_be_declared_selected_and_returned(
+    fields, data, expected
+):
+    binding = {"manager": "Project", "relation": "owner", "field": "code"}
+    (requirement,) = validate_plan(_plan(binding=binding)).tasks[0].requirements
+    assert requirement.query_field.as_mapping() == binding
+    assert (
+        EvidenceStore().can_link(requirement, _query_result(fields=fields, data=data))
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"direction": "ASC"},
+        {"relation": ""},
+        {"relation": None},
+        {"relation": "owner.team"},
+        {"relation": []},
+        {"relation": False},
+    ],
+)
+def test_related_field_cannot_claim_a_direct_sort_or_unbounded_relation(changes):
+    binding = {"manager": "Project", "field": "code", "relation": "owner"}
+    with pytest.raises(PlanValidationError):
+        validate_plan(_plan(binding={**binding, **changes}))

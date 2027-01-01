@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import ClassVar
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -31,10 +32,15 @@ class TestGraphQLGroups(GeneralManagerTransactionTestCase):
                 name = CharField(max_length=100)
 
         class GroupProject(GeneralManager):
+            graphql_field_descriptions: ClassVar[dict[str, str]] = {
+                "amount": "Gross amount."
+            }
+
             class Interface(DatabaseInterface):
                 name = CharField(max_length=100)
                 group_key = CharField(max_length=100, null=True, blank=True)
                 amount = IntegerField(null=True)
+                blood_groups = IntegerField(null=True, blank=True)
                 count = IntegerField(null=True, blank=True)
                 distance = MeasurementField(base_unit="meter", null=True, blank=True)
                 commercial = ForeignKey(
@@ -64,6 +70,25 @@ class TestGraphQLGroups(GeneralManagerTransactionTestCase):
             password=password,
         )
         self.client.login(username="group-user", password=password)
+
+    def test_group_descriptions_follow_resolvers_and_keep_authored_units(self) -> None:
+        from graphql import get_named_type
+        from general_manager.api.graphql import GraphQL
+
+        schema = GraphQL.get_schema().graphql_schema
+        plain = schema.get_type("GroupProjectType").fields
+        self.assertEqual(plain["amount"].description, "Gross amount.")
+        self.assertIsNone(plain["bloodGroups"].description)
+        filters = schema.query_type.fields["groupProjectList"].args["filter"]
+        self.assertEqual(
+            get_named_type(filters.type).fields["amount"].description, "Gross amount."
+        )
+        group = schema.get_type("GroupProjectGroupType").fields
+        self.assertIn("Gross amount.", group["amount"].description)
+        self.assertIn("sum", group["bloodGroups"].description)
+        self.assertIn("Grouped results", group["commercialGroups"].description)
+        self.assertIn("common", group["commercialId"].description)
+        self.assertNotIn("sum", group["commercialId"].description)
 
     def test_groups_are_flat_distinct_from_ordinary_records(self) -> None:
         first = self.group_commercial.Factory.create(name="First")

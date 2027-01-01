@@ -55,7 +55,7 @@ GENERAL_MANAGER = {
 | `system_prompt` | `""` | Project-specific instructions appended to the built-in system prompt. |
 | `max_recent_messages` | `20` | Recent persisted messages retained verbatim when conversation context is built. |
 | `summarize_after` | `10` | Message count after which older history may be summarized by the provider. |
-| `ttl_hours` | `24` | Retention threshold used by `python manage.py chat_cleanup`. Cleanup is not scheduled automatically. |
+| `ttl_hours` | `24` | Inactivity threshold for conversation reuse and `python manage.py chat_cleanup`. Schedule cleanup separately. |
 
 ### Rate limits
 
@@ -700,7 +700,7 @@ runner internals. See the [task guide](../howto/run_chat_evals.md) and
 ## Planned read orchestration
 
 Planner and synthesis share the clarification-topic distinction: `criterion`
-asks for the missing standard of an open evaluative judgment; `metric` asks for
+asks for the missing standard of an open evaluative judgment. `metric` asks for
 the missing measurement of an already defined analysis. They ask only for
 choices still unresolved by the user or an applicable definition. Once the
 standard and measurement are supplied, they do not ask for them again. The
@@ -777,8 +777,8 @@ and `distinguish_from` fields:
 }
 ```
 
-Catalog metadata only ranks candidates; it never changes schema visibility,
-permissions, field access, or query authorization.
+Catalog descriptions rank candidates. Schema visibility, field access and
+query authorization remain with the server.
 
 Planned mode keeps the normal transport vocabulary. Actual tool events add
 `task_id`; final synthesis produces `text_chunk`; exactly one `done` reports
@@ -809,6 +809,94 @@ Their manager and field scope must be respected; missing or conflicting meanings
 must not be invented. Evidence eligibility, tool permissions and provider limits
 are unchanged.
 
+### Server-defined read options
+
+To offer a frequently used sequence of reads, a static catalog mapping can
+set `read_options` on its first manager to a synchronous Python function.
+The function receives the user turns as a tuple of strings. Treat these
+strings as untrusted data. Return a tuple of up to twelve `ReadOption`
+objects or an empty tuple when the request is outside the supported scope.
+Each option has a unique key, a plain-language objective and one to twelve
+`ReadStep` objects. Import both types from
+`general_manager.chat.planned.read_options`. The step declares its manager,
+a required scalar field, a description and a function of earlier result
+pages. That function returns scoped query arguments or `None` if it cannot
+establish a safe binding. Keep both functions pure and free of database I/O.
+
+Each factory can also declare a keyword parameter `request_date` for the
+request's local date. Use the same calendar across all steps. A step may
+target a field on one exact to-one child by naming its `relation`. The bound
+field must be selected and present on every matching row. To inspect an
+unfiltered population, explicitly set `population=True`, omit filters and
+use a limit of 1 to 100. Incomplete pages cannot supply further parameters.
+An independent lookup can opt into `empty_evidence=True` to check for
+competing identities. Absence applies only to the current visible scope.
+
+Use `compose_reads(prefix, facets)` for up to three independent `ReadFacet`
+objects. Each receives only the shared prefix and its own earlier results.
+For example, the same authorized project read can lead to open actions,
+milestones or both. To condition a later read on a prerequisite, supply
+`ReadGate(after, proceed)`. It receives the validated prefix of length
+`after`. Return `True` to admit the remaining requirements, `False` only
+when the prefix establishes the relevant limitation, or `None` to leave the
+decision to ordinary execution. Always verify the requested identity.
+
+The optional `analyze` callback returns `GroupSum` and `Comparison` objects
+from `general_manager.chat.planned.read_analysis`. Source indexes start
+at one. Bind the value and unit paths, grouping dimensions and exact group
+keys to the current result. The runtime validates ordinary calculation
+requirements and stages the complete set of operations. Any inconsistent
+unit, missing group, ambiguous operand or invalid arithmetic prevents the
+whole set from being committed. A planner decision never supplies a value.
+
+For eligible reads the first planner attempt selects a key or `other`.
+The server validates the resulting plan. Declined or invalid choices
+restore regular planning for the remaining attempts. The selection counts
+towards the planner budget. Writes retain the regular mutation safeguards.
+The selection sees the dialogue, definitions and manager names in
+`read_sources`. A named read may explicitly support one answered analytical
+question through `answers`. The selected original user turn, its verbatim
+quote, applicability and any exact configured definition are checked by
+the ordinary choice validator. Record selectors and conflicting choices
+require regular planning. An explicit `ask_language` and `clarification`
+can request a supported choice before any query runs.
+
+The normal authorization and evidence checks apply to every query. For
+complete fresh reads the executor first reviews the linked results with
+their query arguments. It may approve the complete set or request further
+inspection through the regular tools. Only an approved read can use the
+same compact history in synthesis. The short view omits only prior stored
+query pages that pass the integrity checks described in
+[reference-data transport](../concepts/chat_reference_data.md).
+
+### Follow-up reads and executor input
+
+After a fully resolved opening read, Planned chat can reuse its validated
+structure for a German month-only question such as “Und im April?”. The
+opening question must name a single month and year, and the next month must
+be later in that year. The read can have an identity lookup followed by a
+metric lookup. Each lookup needs a complete, unambiguous and cited result.
+The monthly query must cover exactly the stated month.
+
+The stored assistant row can carry a signed `gm_month_read` hint in
+`tool_result`. It records the schema and field selections and their binding
+to the original dialogue. It contains no result values, filter literals or
+lookup IDs. It stays out of the provider transcript. The server verifies the
+actor, group and permission assignments, calendar day, configured context,
+catalog and schema snapshots. A change, invalid signature, intervening turn,
+clarification or ambiguous request returns control to the regular planner.
+
+Reuse skips one planning request. The server validates the updated plan,
+rebuilds the choice context and performs fresh schema and GraphQL reads
+under the current request. The normal admission, accounting, evidence and
+synthesis rules apply. Row-level authorization remains with GraphQL.
+
+For a separate downstream task, the executor may receive an upstream
+`schema_reference` with the fields actually returned by a complete query.
+The original query, filters, evidence IDs, definitions of returned fields
+and source bindings remain available. The evidence store and synthesis
+retain the original records. See [reference-data transport](../concepts/chat_reference_data.md).
+
 ### Planned settings and catalog
 
 The settings helpers normalize the nested `planned` mapping into immutable
@@ -836,8 +924,9 @@ must support the explicit configuration construction used by
 callable, or a dotted callable path. It returns an immutable catalog whose
 entries contain `domain`, normalized `aliases`, `use_when`, and
 `distinguish_from`; a catalog entry for a manager absent from `schema_index`
-raises `ChatConfigurationError`. Catalog metadata ranks candidates but does not
-change schema exposure or authorization.
+raises `ChatConfigurationError`. Optional `read_options` entries must be
+synchronous Python functions. Text in a catalog entry cannot register a
+function by name. Schema exposure and authorization are unchanged.
 
 ::: general_manager.chat.planned.catalog.ManagerCatalogEntry
 
@@ -1097,13 +1186,16 @@ there is no silent legacy conversion.
 Structured clarification responses contain only `clarification.language` (`de`,
 `en`, `fr`) and a nonempty unique `clarification.requirements` list drawn from
 `criterion`, `metric`, `horizon`, `population`, `customer_identity`,
-`record_selector`, `unit`, `forecast_method`, `future_pricing`, and
-`reporting_currency`. The runtime renders fixed questions; this branch
-accepts no free answer text, result claims, entity names, numbers, or evidence IDs.
-The existing read plan must still resolve schema/identity evidence. Data answers
-continue to require nonempty unique eligible `evidence_ids`; mixed answers and
-questions use that grounded branch. The normal fallback, delivery, and persistence
-paths apply to both response shapes.
+`record_selector`, `unit`, `forecast_method`, `future_pricing`,
+`reporting_currency`, `source_edition` and `threshold_period`. The runtime
+renders fixed questions. No free answer text, result claims, entity names,
+numbers or evidence IDs are accepted in this branch.
+
+A planner can ask for one missing `source_edition` or `threshold_period`
+with `intent="clarification"` and `tasks=[]`. This question requires no
+schema or identity lookup. A clarification in a read plan still requires
+the relevant evidence. Data answers and mixed answers with questions
+require nonempty, unique, eligible `evidence_ids`.
 
 ### Deferred calculation binding validation
 
@@ -1167,9 +1259,12 @@ Transport exceptions retain their separate origin and are not validation cycles.
 
 ### Schema transport projection
 
-Explicitly bound schema values use `gm.schema-data/3`; bound executor/judge whole
-references use `gm.reference-data/2`, and synthesis uses its own ownership-bound
-`gm.reference-data/3`. Earlier decoders retain their versioned instructions.
+Explicitly bound schema values use `gm.schema-data/3`. The baseline formats
+are `gm.reference-data/2` for executor and judge inputs and `gm.reference-data/3`
+for synthesis. Eligible executor inputs can also use versions 4, 5, 7 or 8
+for page rows. Eligible synthesis inputs can use version 6. The
+[reference format table](../concepts/chat_reference_data.md#current-formats)
+describes the source bindings required by each format.
 Selection compares the whole escaped message and keeps the original when the
 encoding would grow it. Complete reconstruction and source bindings are checked
 before dispatch; projection changes no exposure, evidence link or permission.

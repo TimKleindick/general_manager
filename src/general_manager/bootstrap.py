@@ -30,6 +30,7 @@ import graphene
 from django.conf import settings
 from django.core.checks import register
 from django.core.management.base import BaseCommand
+from django.db import models
 from django.http import HttpRequest
 from django.http.response import HttpResponseBase
 from django.urls import path, re_path
@@ -316,6 +317,31 @@ def register_system_checks() -> None:
 # ---------------------------------------------------------------------------
 # Phase 3: manager class initialization
 # ---------------------------------------------------------------------------
+
+
+def _refresh_resolved_relations(registered: Iterable[type[models.Model]]) -> None:
+    """Drop cached lazy labels only after Django has resolved the exact target.
+
+    Manager imports run after Django marks models ready. An early descriptor
+    scan can visit every registered model, including auto-created through
+    tables. Django then updates remote_field.model, but its related_model
+    cached property still holds the string. Clearing manager descriptors
+    alone cannot fix that ORM cache when a queryset becomes a subquery.
+    """
+    for model in registered:
+        opts = model._meta
+        for field in (*opts.local_fields, *opts.local_many_to_many):
+            cached = vars(field).get("related_model")
+            if not isinstance(cached, str):
+                continue
+            target = getattr(field.remote_field, "model", None)
+            if not isinstance(target, type) or not issubclass(target, models.Model):
+                continue
+            label = cached if "." in cached else f"{opts.app_label}.{cached}"
+            if target._meta.label_lower == label.lower() or (
+                cached == "self" and target is model
+            ):
+                del vars(field)["related_model"]
 
 
 def check_permission_class(general_manager_class: type[GeneralManager]) -> None:

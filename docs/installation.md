@@ -56,6 +56,12 @@ Also add each Django application containing manager definitions. GeneralManager
 automatically imports `managers.py` from installed applications during startup;
 do not add a second import in `AppConfig.ready()`.
 
+During manager discovery, Django can cache string labels for relationships
+whose targets load later. Once all manager modules have loaded, GeneralManager
+invalidates these labels only when Django has resolved the matching target.
+This keeps nested queries usable across apps. An unresolved label still needs
+a valid model definition in an installed app.
+
 Generated GraphQL is opt-in. To build the schema and append a route during
 startup, add:
 

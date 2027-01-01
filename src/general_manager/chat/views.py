@@ -18,6 +18,7 @@ from django.utils import timezone
 from general_manager.chat.errors import public_chat_error
 from general_manager.chat.context import (
     prepare_conversation_messages,
+    prepare_planned_conversation_messages,
     summarize_messages_with_provider,
 )
 from general_manager.chat.models import (
@@ -27,6 +28,7 @@ from general_manager.chat.models import (
     create_pending_confirmation,
 )
 from general_manager.chat.planned.config import get_planned_chat_settings
+from general_manager.chat.planned.events import planned_progress_event
 from general_manager.chat.planned.scheduler import (
     SchedulerCallbacks,
     iter_planned_read_events,
@@ -699,13 +701,7 @@ async def _prepare_message_request(
     await sync_to_async(append_chat_message)(conversation, role="user", content=text)
     planned_settings = get_planned_chat_settings()
     turn_state = TurnState.from_settings(get_chat_settings())
-    messages = await _build_messages(
-        conversation,
-        None,
-        allow_summarization=False,
-        scope=scope,
-        turn_state=turn_state,
-    )
+    messages = await prepare_planned_conversation_messages(conversation)
     emit_chat_message_received(
         user=getattr(request, "user", None),
         message=text,
@@ -735,6 +731,9 @@ async def _iter_prepared_message_events(
     planned_settings = prepared.planned_settings or get_planned_chat_settings()
 
     callbacks = SchedulerCallbacks(enforce_rate_limit=enforce_chat_rate_limit)
+    include_progress = transport == "sse"
+    if include_progress:
+        yield planned_progress_event("planning")
     planned_turn = await prepare_planned_turn(
         prepared.user_text
         or next(
@@ -748,6 +747,7 @@ async def _iter_prepared_message_events(
         prepared.messages,
         planned_settings,
         _planned_catalog_summary(planned_settings),
+        conversation=prepared.conversation,
         callbacks=callbacks,
         scope=prepared.scope,
     )
@@ -778,6 +778,7 @@ async def _iter_prepared_message_events(
         conversation=prepared.conversation,
         messages=prepared.messages,
         callbacks=callbacks,
+        include_progress=include_progress,
     ):
         yield event
 

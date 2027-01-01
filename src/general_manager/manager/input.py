@@ -659,6 +659,7 @@ class Input(Generic[INPUT_TYPE]):
         max_value: ScalarConstraint | None = None,
         validator: Validator | None = None,
         normalizer: Normalizer | None = None,
+        description: str | None = None,
     ) -> None:
         """
         Create an Input specification with type information, constraints, and dependency metadata.
@@ -670,6 +671,7 @@ class Input(Generic[INPUT_TYPE]):
             required (bool): Whether callers must provide a value for this input.
             min_value: Inclusive lower bound for scalar values.
             max_value: Inclusive upper bound for scalar values.
+            description: Optional public GraphQL input description.
             validator: Extra validation callback returning ``True``/``False`` or ``None``.
             normalizer: Optional callback used to canonicalize values after casting.
 
@@ -683,6 +685,7 @@ class Input(Generic[INPUT_TYPE]):
         self.max_value = max_value
         self.validator = validator
         self.normalizer = normalizer
+        self.description = description
         origin = get_origin(type)
         self.is_collection = origin is list
         self.collection_element_type: builtins.type[object] | None = None
@@ -731,6 +734,7 @@ class Input(Generic[INPUT_TYPE]):
         step: int = 1,
         depends_on: list[str] | None = None,
         required: bool = True,
+        description: str | None = None,
     ) -> "Input[type[date]]":
         """Create a date input backed by a structured date range domain.
 
@@ -776,6 +780,7 @@ class Input(Generic[INPUT_TYPE]):
                 possible_values=domain_or_builder,
                 depends_on=resolved_depends_on,
                 required=required,
+                description=description,
                 normalizer=(
                     None
                     if frequency == "day"

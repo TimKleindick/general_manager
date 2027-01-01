@@ -67,6 +67,30 @@ def fixture(conversation="1", row="2"):
     return source, call
 
 
+@pytest.mark.parametrize(
+    ("role", "prefix", "marker"),
+    [
+        ("executor", "REFERENCE_DATA=", "required_action_schema"),
+        ("synthesizer", "RESOLVED_REFERENCE_DATA=", "resolved_evidence"),
+    ],
+)
+def test_role_history_compares_verified_origins_only(
+    role: str, prefix: str, marker: str
+) -> None:
+    left, first = fixture()
+    right, second = fixture("8", "93")
+    for call in (first, second):
+        call["role"] = role
+        message = call["messages"][0]
+        reference = json.loads(message["content"].split("=", 1)[1])
+        del reference["planner_context_version"]
+        reference[marker] = []
+        message["content"] = prefix + json.dumps(reference)
+    assert provider_messages(first, [left]) == provider_messages(second, [right])
+    with pytest.raises(ValueError, match="invalid_parity_schema_history"):
+        provider_messages(second, [left])
+
+
 def test_verified_route_local_ids_compare_equal_without_changing_raw_requests():
     left, lc = fixture()
     right, rc = fixture("8", "93")

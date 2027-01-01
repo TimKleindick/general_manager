@@ -237,6 +237,12 @@ def test_scheduler_audit_hashes_planner_task_lineage_for_every_sink() -> None:
         ValidatedPlan("read", (root,)), _settings(), user_text="show parts"
     )
 
+    current_time = [100.0]
+
+    def execute_tool(*_args):
+        current_time[0] += 0.125
+        return {"status": "success", "data": []}
+
     events = asyncio.run(
         _collect(
             iter_planned_read_events(
@@ -245,10 +251,11 @@ def test_scheduler_audit_hashes_planner_task_lineage_for_every_sink() -> None:
                 conversation=None,
                 messages=[],
                 callbacks=SchedulerCallbacks(
-                    execute_tool=lambda *_args: {"status": "success", "data": []},
+                    execute_tool=execute_tool,
                     emit_audit_event=lambda event_type,
                     payload: legacy_audit_events.append((event_type, payload)),
                 ),
+                clock=lambda: current_time[0],
             )
         )
     )
@@ -266,6 +273,70 @@ def test_scheduler_audit_hashes_planner_task_lineage_for_every_sink() -> None:
         for event_type, payload in legacy_audit_events
         if event_type in {"planned_tool_call", "planned_tool_result"}
     } == {child_hash}
+
+    (tool_result,) = (
+        event
+        for event in PLANNED_AUDIT_EVENTS
+        if event["event_type"] == "planned_tool_result"
+    )
+    assert tool_result["tool_wait_ms"] == 0
+    assert tool_result["tool_execution_ms"] == 125
+
+
+def test_scheduler_times_backend_slot_wait_without_counting_cached_reads() -> None:
+    current_time = [100.0]
+    tool_started_waiting = asyncio.Event()
+    release_slot = asyncio.Event()
+    audit: list[dict[str, object]] = []
+
+    class Gate:
+        async def __aenter__(self) -> None:
+            tool_started_waiting.set()
+            await release_slot.wait()
+
+        async def __aexit__(self, *_args: object) -> None:
+            pass
+
+    def execute_tool(*_args):
+        current_time[0] += 0.125
+        return {"status": "success", "data": []}
+
+    async def run() -> None:
+        task = _task("tool_timing")
+        runner = _Runner(
+            prepared=PreparedPlannedTurn.for_plan(
+                ValidatedPlan("read", (task,)), _settings(), user_text="show parts"
+            ),
+            scope={},
+            conversation=None,
+            messages=[],
+            callbacks=SchedulerCallbacks(
+                execute_tool=execute_tool,
+                emit_audit_event=lambda kind, payload: audit.append(payload)
+                if kind == "planned_tool_result"
+                else None,
+            ),
+            deadline=120.0,
+            clock=lambda: current_time[0],
+            tool_semaphore=cast(asyncio.Semaphore, Gate()),
+        )
+        runtime = runner.runtimes[task.task_id]
+        args = {"manager": "PartManager", "fields": ["name"]}
+        first = asyncio.create_task(
+            runner.execute_tool(runtime, ToolCallEvent("first", "query", args))
+        )
+        await tool_started_waiting.wait()
+        current_time[0] += 0.25
+        release_slot.set()
+        await first
+        await runner.execute_tool(runtime, ToolCallEvent("again", "query", args))
+
+    asyncio.run(run())
+    first, cached = audit
+    assert (first["tool_wait_ms"], first["tool_execution_ms"]) == (250, 125)
+    assert cached["duplicate"] is True
+    assert "tool_wait_ms" not in cached
+    assert "tool_execution_ms" not in cached
 
 
 @override_settings(
@@ -416,6 +487,96 @@ def test_duplicate_query_consumes_a_round_but_executes_once() -> None:
         "done",
     ]
     assert events[1]["result"] == events[3]["result"]
+
+
+def test_close_at_synthesis_progress_keeps_only_interrupted_result(monkeypatch) -> None:
+    monkeypatch.setattr(_Executor, "responses_by_task", {})
+    monkeypatch.setattr(
+        _Executor,
+        "responses",
+        [
+            ToolCallEvent("read", "query", {"manager": "Part", "fields": ["name"]}),
+            {"action": "complete", "evidence_ids": ["task_1:query:1"]},
+        ],
+    )
+    prepared = PreparedPlannedTurn.for_plan(
+        ValidatedPlan("read", (_task("task_1"),)), _settings(), user_text="show parts"
+    )
+
+    async def close_before_answer() -> None:
+        iterator = iter_planned_read_events(
+            prepared,
+            scope={},
+            conversation=None,
+            messages=[],
+            callbacks=SchedulerCallbacks(
+                execute_tool=lambda *_: {"status": "success", "data": []}
+            ),
+            include_progress=True,
+        )
+        async for event in iterator:
+            if event.get("phase") == "formulating_answer":
+                await iterator.aclose()
+                break
+        else:
+            pytest.fail("The answer phase was never reached.")
+
+    asyncio.run(close_before_answer())
+    assert prepared.result is None
+    assert prepared.interrupted_result is not None
+
+
+def test_progress_tracks_real_queries_and_answer_synthesis(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "general_manager.chat.planned.cross_query.capture_query_schema_witness",
+        lambda manager: {manager: "captured"},
+    )
+    _Executor.responses_by_task = {}
+    _Executor.responses = [
+        ToolCallEvent("first", "query", {"manager": "PartManager", "fields": ["name"]}),
+        ToolCallEvent(
+            "cached", "query", {"fields": ["name"], "manager": "PartManager"}
+        ),
+        ToolCallEvent("new", "query", {"manager": "OtherManager", "fields": ["name"]}),
+        {"action": "complete", "evidence_ids": ["task_1:query:1"]},
+        {"answer": "No parts found.", "evidence_ids": ["task_1:query:1"]},
+    ]
+    calls: list[str] = []
+
+    def execute(_name, args, _context):
+        calls.append(args["manager"])
+        return {"status": "success", "data": []}
+
+    prepared = PreparedPlannedTurn.for_plan(
+        ValidatedPlan("read", (_task("task_1"),)), _settings(), user_text="show parts"
+    )
+    events = asyncio.run(
+        _collect(
+            iter_planned_read_events(
+                prepared,
+                scope={},
+                conversation=None,
+                messages=[],
+                callbacks=SchedulerCallbacks(execute_tool=execute),
+                include_progress=True,
+            )
+        )
+    )
+
+    assert calls == ["PartManager", "OtherManager"]
+    assert [event for event in events if event["type"] == "progress"] == [
+        {"type": "progress", "phase": "checking_data"},
+        {"type": "progress", "phase": "retrieving_data", "manager": "PartManager"},
+        {"type": "progress", "phase": "checking_data"},
+        {"type": "progress", "phase": "retrieving_data", "manager": "OtherManager"},
+        {"type": "progress", "phase": "checking_data"},
+        {"type": "progress", "phase": "formulating_answer"},
+    ]
+    assert [event["type"] for event in events][-3:] == [
+        "progress",
+        "text_chunk",
+        "done",
+    ]
 
 
 def _dynamic_child(
@@ -3498,3 +3659,88 @@ def test_planned_terminal_event_matrix(
         assert not any(event["type"] == "done" for event in events)
         assert not any(event["type"] == "text_chunk" for event in events)
         assert "Ungrounded" not in json.dumps(events)
+
+
+@pytest.mark.parametrize(
+    ("payload", "outcome"),
+    [
+        ({"data": [], "complete": True, "has_more": False, "total_count": 0}, True),
+        ({"data": [], "complete": False, "has_more": False, "total_count": 0}, False),
+        ({"data": [], "complete": True, "has_more": True, "total_count": 12}, False),
+        (
+            {
+                "data": [{"value": 0}],
+                "complete": True,
+                "has_more": False,
+                "total_count": 1,
+            },
+            False,
+        ),
+    ],
+)
+@pytest.mark.parametrize("discovery", [False, True])
+def test_empty_source_can_satisfy_non_count_aggregate_without_inventing_a_value(
+    monkeypatch, payload, outcome, discovery
+):
+    task = replace(
+        _task("sale"),
+        requirements=(
+            EvidenceRequirement(
+                "query", "query", "source rows for selected category", None
+            ),
+            EvidenceRequirement(
+                "amount", "calculation", "sum of selected values", "sum"
+            ),
+        ),
+        completion_criteria=("query", "amount"),
+    )
+    final_query = "sale:query:2" if discovery else "sale:query:1"
+    preliminary = (
+        [ToolCallEvent("look", "query", {"manager": "Ledger", "fields": ["category"]})]
+        if discovery
+        else []
+    )
+    monkeypatch.setattr(
+        _Executor,
+        "responses_by_task",
+        {
+            "sale": [
+                *preliminary,
+                ToolCallEvent(
+                    "read",
+                    "query",
+                    {
+                        "manager": "Ledger",
+                        "filters": {"category_Exact": "A"},
+                        "fields": ["value"],
+                    },
+                ),
+                {"action": "complete", "evidence_ids": [final_query]},
+            ]
+        },
+    )
+    answer = "No matching records; the amount cannot be determined."
+    monkeypatch.setattr(
+        _Executor, "responses", [{"answer": answer, "evidence_ids": [final_query]}]
+    )
+    prepared = PreparedPlannedTurn.for_plan(
+        ValidatedPlan("read", (task,)),
+        _settings(),
+        user_text="What is the total amount for category A?",
+    )
+    events = asyncio.run(
+        _collect(
+            iter_planned_read_events(
+                prepared,
+                scope={},
+                conversation=None,
+                messages=[],
+                callbacks=SchedulerCallbacks(
+                    execute_tool=lambda _, args, __: payload
+                    if args.get("filters")
+                    else {"data": [{"category": "A"}]}
+                ),
+            )
+        )
+    )
+    assert ({"type": "text_chunk", "content": answer} in events) is outcome

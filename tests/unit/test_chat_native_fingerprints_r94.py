@@ -89,6 +89,7 @@ def _capture_cli(module, monkeypatch, tmp_path):
         (planner, "_PLANNER_INSTRUCTION"),
         (scheduler, "READ_TOOL_GUIDANCE"),
         (synthesis, "_SYNTHESIS_INSTRUCTION"),
+        (synthesis, "_FORMAT_REPAIR"),
     ],
 )
 def test_each_cli_binds_actual_native_phase_instructions(
@@ -126,7 +127,15 @@ def test_both_clis_bind_same_versioned_native_contract(monkeypatch, tmp_path):
     [
         (planner, "CHOICE_INSTRUCTION"),
         (planner, "DEFINITION_CHOICE_INSTRUCTION"),
+        (planner, "SELECTION_INSTRUCTION"),
+        (synthesis, "_SEARCH_SCOPE_GUIDANCE"),
+        (synthesis, "_UNRESOLVED_GUIDANCE"),
+        (synthesis, "_EMPTY_SCOPE_GUIDANCE"),
+        (synthesis, "_NULL_SCOPE_GUIDANCE"),
+        (synthesis, "_RATE_BASIS_GUIDANCE"),
         (scheduler, "CATEGORY_BINDING_INSTRUCTION"),
+        (scheduler, "_READ_REVIEW_INSTRUCTION"),
+        (scheduler, "_UPSTREAM_SCHEMA_INSTRUCTION"),
         (deferred_calculations, "INSTRUCTION"),
         (deferred_schema, "INSTRUCTION"),
         (schema_projection, "INSTRUCTION"),
@@ -203,11 +212,22 @@ def test_executor_contract_covers_real_deferred_and_schema_variants():
                 )
             ]
         task = PlannedTask("read", "Assess records", (), tuple(requirements), (), ())
-        messages = scheduler._executor_messages("Assess records", task, EvidenceStore())
-        assert (
-            next(m.content for m in messages if m.role == "system")
-            in native["executor"]
-        )
+        for dependencies, review in (
+            ((), False),
+            (({"kind": "schema_reference"},), False),
+            ((), True),
+        ):
+            messages = scheduler._executor_messages(
+                "Assess records",
+                task,
+                EvidenceStore(),
+                dependency_evidence=dependencies,
+                review_read=review,
+            )
+            assert (
+                next(m.content for m in messages if m.role == "system")
+                in native["executor"]
+            )
 
 
 def test_native_fingerprint_is_stable_and_retains_configuration_semantics():

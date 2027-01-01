@@ -27,6 +27,11 @@ from graphql import GraphQLError, GraphQLID
 from django.core.exceptions import FieldDoesNotExist
 from django.db import models
 
+from general_manager.api.graphql_descriptions import (
+    FILTER_OPERATION_DESCRIPTIONS,
+    attach_description,
+    declared_field_description,
+)
 from general_manager.api.graphql_work_limits import get_graphql_work_limit
 from general_manager.conf import get_setting
 from general_manager.api.graphql_identifiers import property_identifier_type
@@ -772,8 +777,12 @@ def get_relation_filter_option(
                 relation_type_name,
                 (graphene.InputObjectType,),
                 {
-                    "any": graphene.InputField(nested_type),
-                    "none": graphene.InputField(nested_type),
+                    "any": graphene.InputField(
+                        nested_type, description="At least one related record matches."
+                    ),
+                    "none": graphene.InputField(
+                        nested_type, description="No related record matches."
+                    ),
                     "_general_manager_filter_owner": manager_type,
                 },
             )
@@ -848,6 +857,9 @@ def create_filter_options(
         input_field = getattr(field_type.Interface, "input_fields", {}).get(attr_name)
         if getattr(input_field, "is_collection", False) is True:
             continue
+        description = getattr(
+            input_field, "description", None
+        ) or declared_field_description(field_type, attr_name)
         effective_attr_info = _get_filter_relation_info(
             field_type,
             attr_name,
@@ -869,6 +881,9 @@ def create_filter_options(
             )
             if relation_option is not None:
                 key, value = relation_option
+                attach_description(
+                    value, description or FILTER_OPERATION_DESCRIPTIONS["relation"]
+                )
                 filter_fields[key] = value
                 # Only singular relations with the same executable lookup prove
                 # an output relation path. Collection/custom lookups fail closed.
@@ -890,13 +905,17 @@ def create_filter_options(
             effective_attr_info,
         ):
             if value is not None:
+                operation = key[len(attr_name) + 2 :] if key != attr_name else "exact"
+                attach_description(
+                    value,
+                    (description if operation == "exact" else None)
+                    or FILTER_OPERATION_DESCRIPTIONS.get(operation),
+                )
                 filter_fields[key] = value
                 filter_contracts[key] = {
                     "source": "interface_filter",
                     "field": attr_name,
-                    "operator": key[len(attr_name) + 2 :]
-                    if key != attr_name
-                    else "exact",
+                    "operator": operation,
                 }
     for prop_name, prop in field_type.Interface.get_graph_ql_properties().items():
         if not prop.filterable:
@@ -915,6 +934,13 @@ def create_filter_options(
             prop_type, prop_name, map_field_to_graphene_read, prop_info
         ):
             if value is not None:
+                operation = key[len(prop_name) + 2 :] if key != prop_name else "exact"
+                description = declared_field_description(field_type, prop_name)
+                attach_description(
+                    value,
+                    (description if operation == "exact" else None)
+                    or FILTER_OPERATION_DESCRIPTIONS.get(operation),
+                )
                 filter_fields[key] = value
                 # A custom property replacing a generated attribute cannot
                 # inherit that attribute's executable predicate declaration.
@@ -1589,12 +1615,12 @@ def register_search_query(
             if decision == "deny_all":
                 continue
             from general_manager.api.graphql_query_permissions import (
-                authorize_query_fields,
                 INCOMPLETE_ERROR,
                 QueryRelationPermissionError,
+                authorize_query_fields,
             )
-            from general_manager.bucket.request_bucket import RequestBucket
             from general_manager.bucket.database_bucket import DatabaseBucket
+            from general_manager.bucket.request_bucket import RequestBucket
 
             authorized_instances: dict[str, GeneralManager] = {}
             search_config = get_search_config(manager_class)

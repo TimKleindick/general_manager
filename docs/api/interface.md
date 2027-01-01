@@ -690,7 +690,11 @@ otherwise `HistoryNotSupportedError` is raised. Ambiguous reverse aliases raise
 
 `OrmReadCapability.get_field_type(name)` returns a type object: the Django field
 class for stored fields, the related manager class for GeneralManager-backed
-relations, or the synthetic descriptor metadata `"type"` value. Unknown names
+relations, or the synthetic descriptor metadata `"type"` value. Lazy labels
+(`self`, a local model name or `app.Model`) resolve through the same registry as
+field descriptors. This lets a child delegate permission checks to its parent
+even before Django has replaced the label with a model. Unresolved labels and
+relations outside GeneralManager retain their Django field class. Unknown names
 raise Django's `FieldDoesNotExist`.
 
 `DjangoManagerSelector(model, database_alias, use_soft_delete,

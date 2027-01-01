@@ -20,7 +20,6 @@ from .catalog import REFERENCE_VERSION, validate_reference_version
 from .profile_defaults import DEFAULT_EVAL_PROFILE
 from .profiles import (
     EvaluationProfile,
-    ExperimentProvider,
     ProviderFactory,
     bind_provider_factory,
 )
@@ -427,7 +426,7 @@ async def _scheduler_turn(
     events: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     from general_manager.chat.consumer import ChatConsumer
-    from general_manager.chat.context import prepare_conversation_messages
+    from general_manager.chat.context import prepare_planned_conversation_messages
     from general_manager.chat.models import append_chat_message
     from general_manager.chat.planned.scheduler import (
         SchedulerCallbacks,
@@ -443,9 +442,7 @@ async def _scheduler_turn(
         events.append({"type": "error", "code": "rate_limited"})
         return events
     await sync_to_async(append_chat_message)(conversation, role="user", content=text)
-    messages = await prepare_conversation_messages(
-        conversation, ExperimentProvider(), allow_summarization=False, scope=scope
-    )
+    messages = await prepare_planned_conversation_messages(conversation)
     callbacks = SchedulerCallbacks()
     prepared = None
     try:

@@ -36,9 +36,13 @@ from general_manager.api.graphql import GraphQL
 from general_manager.api.graphql_calculation_parameters import (
     public_parameter_contracts,
 )
+from general_manager.api.graphql_descriptions import (
+    FILTER_OPERATION_DESCRIPTIONS,
+    UNIT_ARGUMENT_DESCRIPTION,
+)
 from general_manager.chat.query_parameter_feedback import QueryParameterFeedback
 from general_manager.api.graphql_filter_contract import (
-    public_filter_contracts,
+    _capture_filter_contract_batch,
     public_population_contract,
 )
 from general_manager.api.graphql_value_contract import public_value_contracts
@@ -49,6 +53,28 @@ from general_manager.interface.unit_contract import (
 
 CONTRACT_VERSION = 2
 INSPECTION_VERSION = 3
+
+# These conventions remain on the GraphQL API for humans and generated clients.
+# The chat contract already carries their names and executable predicate/shape.
+_GENERIC_ARGUMENT_DESCRIPTIONS = frozenset(
+    (
+        *FILTER_OPERATION_DESCRIPTIONS.values(),
+        UNIT_ARGUMENT_DESCRIPTION,
+        "Values supplied to each selected calculation, not record filters.",
+        "Page number to return, starting at 1.",
+        "Maximum number of records on this page.",
+        "Keep records that match these predicates.",
+        "Omit records that match these predicates.",
+        "Sort records in the order of the supplied sort keys.",
+        "Include inactive records when permitted.",
+        "Sort groups by the supplied group or aggregate fields.",
+        "Field paths used as grouping keys.",
+        "Field used as the sort key.",
+        "Ascending or descending order; defaults to ascending.",
+        "At least one related record matches.",
+        "No related record matches.",
+    )
+)
 
 
 @dataclass(frozen=True)
@@ -307,6 +333,19 @@ def _relations(
     return relations
 
 
+def _can_discover_list(manager: object) -> bool:
+    """A native calculation list cannot enumerate required, unbounded inputs."""
+    interface = getattr(manager, "Interface", None)
+    if getattr(interface, "_interface_type", None) != "calculation":
+        return True
+    assert interface is not None
+    return not any(
+        field.required and field.possible_values is None and not field.is_collection
+        for name, field in interface.input_fields.items()
+        if name not in interface.parameter_fields
+    )
+
+
 def _build_index(
     schema: GraphQLSchema,
     registry: Mapping[str, Any],
@@ -329,9 +368,16 @@ def _build_index(
             continue
         if _hidden_type(output, manager_types, visibility):
             continue
+        model = registry.get(manager)
+        can_discover_list = _can_discover_list(model)
         roots = []
         filters: set[str] = set()
         for name, field in roots_by_output.get(id(output), ()):
+            if not can_discover_list:
+                from general_manager.api.graphql_resolvers import root_population_owner
+
+                if root_population_owner(field.resolve) is model:
+                    continue
             roots.append(name)
             filter_key = argument_name(field, "filter")
             filter_arg = field.args.get(filter_key) if filter_key else None
@@ -348,8 +394,6 @@ def _build_index(
                         visibility=visibility,
                     )
                 )
-        if not roots:
-            continue
         description = (
             output.description or getattr(registry.get(manager), "__doc__", "") or ""
         )
@@ -370,19 +414,23 @@ def _build_index(
     return dict(sorted(index.items()))
 
 
-def _compiled_index_view() -> Mapping[str, Mapping[str, Any]]:
-    """Internal readers share one immutable, exposure-filtered generation."""
+def _compiled_index_view(
+    *, list_roots_only: bool = False
+) -> Mapping[str, Mapping[str, Any]]:
+    """Use a single immutable generation for discovery or relation traversal."""
     schema = getattr(GraphQL.get_schema(), "graphql_schema", None)
-    return (
-        compile_read_contract(schema).index
-        if isinstance(schema, GraphQLSchema)
-        else MappingProxyType({})
-    )
+    if not isinstance(schema, GraphQLSchema):
+        return MappingProxyType({})
+    compiled = compile_read_contract(schema)
+    return compiled.index if list_roots_only else compiled.contracts
 
 
 def compact_index() -> dict[str, dict[str, Any]]:
     """Public callers receive a detached, mutable index as before."""
-    return cast(dict[str, dict[str, Any]], _export_public(_compiled_index_view()))
+    return cast(
+        dict[str, dict[str, Any]],
+        _export_public(_compiled_index_view(list_roots_only=True)),
+    )
 
 
 def clear_contract_cache() -> None:
@@ -426,7 +474,10 @@ def _argument_info(argument: Any) -> dict[str, Any]:
 
 def _serialize_argument_info(argument: Any) -> dict[str, Any]:
     result: dict[str, Any] = {"type": str(argument.type)}
-    if argument.description:
+    if (
+        argument.description
+        and argument.description not in _GENERIC_ARGUMENT_DESCRIPTIONS
+    ):
         result["description"] = argument.description
     if argument.default_value is not Undefined:
         default_ast = ast_from_value(argument.default_value, argument.type)
@@ -540,26 +591,34 @@ def _copy_contract_schema(
         if is_object_type(named)
         for field in fields.values()
     }
+    # Wide generated filter inputs carry metadata for many fields. Index the
+    # visible identities once per type instead of rescanning for each entry.
+    visible_field_ids = {
+        named.name: {id(field) for field in fields.values()}
+        for named, fields in selected.values()
+        if is_input_object_type(named) or is_object_type(named)
+    }
     captured_filters = {
         identity: contract
-        for named, fields in selected.values()
-        if is_input_object_type(named)
-        for identity, contract in public_filter_contracts(named).items()
-        if any(id(field) == identity for field in fields.values())
+        for named, filters in _capture_filter_contract_batch(
+            named for named, _ in selected.values() if is_input_object_type(named)
+        )
+        for identity, contract in filters.items()
+        if identity in visible_field_ids[named.name]
     }
     captured_parameters = {
         identity: contract
-        for named, fields in selected.values()
+        for named, _ in selected.values()
         if is_input_object_type(named)
         for identity, contract in public_parameter_contracts(named).items()
-        if any(id(field) == identity for field in fields.values())
+        if identity in visible_field_ids[named.name]
     }
     captured_values = {
         identity: contract
-        for named, fields in selected.values()
+        for named, _ in selected.values()
         if is_object_type(named)
         for identity, contract in public_value_contracts(named).items()
-        if any(id(field) == identity for field in fields.values())
+        if identity in visible_field_ids[named.name]
     }
     captured_populations = {
         id(field): public_population_contract(
@@ -674,7 +733,8 @@ def _compile_read_contract(
         )
         if owner is not None:
             visibility[named.name] = bool(getattr(owner, "chat_exposed", False))
-    index = _build_index(original, registry, original_managers, visibility)
+    summaries = _build_index(original, registry, original_managers, visibility)
+    index = {name: item for name, item in summaries.items() if item["roots"]}
     schema = _copy_contract_schema(
         original,
         roots=tuple({root for summary in index.values() for root in summary["roots"]}),
@@ -692,16 +752,29 @@ def _compile_read_contract(
     # input definitions need one exposure/default inspection, while each manager
     # still builds its own reference boundary and detached public values.
     fields_by_type: dict[str, dict[str, Any]] = {}
-    for manager, summary in index.items():
+    # Follow the same visible output references that inspection actually
+    # publishes, including those nested inside application-defined wrappers.
+    pending = list(index)
+    while pending:
+        manager = pending.pop()
+        if manager in contracts:
+            continue
         full = _manager_contract(
             manager,
-            summary,
+            summaries[manager],
             schema,
             manager_types,
             visibility,
             fields_by_type=fields_by_type,
         )
         contracts[manager] = full
+        pending.extend(
+            definition["manager"]
+            for definition in full["types"].values()
+            if definition["kind"] == "reference"
+            and definition["manager"] in summaries
+            and definition["manager"] not in contracts
+        )
         snapshots[manager] = hashlib.sha256(
             json.dumps(
                 {
@@ -752,18 +825,20 @@ def compile_read_contract(schema: GraphQLSchema) -> _CompiledContract:
         return compiled
 
 
-def capture_manager_contract(manager: str) -> tuple[dict[str, Any] | None, str]:
-    """Export one manager from its compiled schema generation, without reflection."""
+def _manager_contract_view(manager: str) -> tuple[Mapping[str, Any] | None, str]:
+    """Read the immutable exposed contract and snapshot of the current generation."""
     schema = getattr(GraphQL.get_schema(), "graphql_schema", None)
     if not isinstance(schema, GraphQLSchema):
         return None, ""
     compiled = compile_read_contract(schema)
     full = compiled.contracts.get(manager)
-    return (
-        (None, "")
-        if full is None
-        else (_export_public(full), compiled.snapshots[manager])
-    )
+    return (None, "") if full is None else (full, compiled.snapshots[manager])
+
+
+def capture_manager_contract(manager: str) -> tuple[dict[str, Any] | None, str]:
+    """Public callers receive a detached mutable export of the same generation."""
+    full, snapshot = _manager_contract_view(manager)
+    return (None if full is None else _export_public(full)), snapshot
 
 
 def manager_schema(manager: str) -> dict[str, Any] | None:
@@ -784,6 +859,8 @@ def _manager_contract(
     assert schema.query_type is not None
     roots = {name: schema.query_type.fields[name] for name in summary["roots"]}
     pending = [get_named_type(field.type) for field in roots.values()]
+    if not roots:
+        pending.append(manager_types[manager])
     pending.extend(
         get_named_type(arg.type)
         for field in roots.values()
@@ -824,7 +901,7 @@ def _manager_contract(
                     if is_input_object_type(named)
                     else {"type": str(field.type)}
                 )
-                if field.description:
+                if field.description and not is_input_object_type(named):
                     fields[name]["description"] = field.description
                 if not is_input_object_type(named):
                     unit = getattr(field, "_contract_unit_info", None)

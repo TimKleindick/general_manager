@@ -586,8 +586,8 @@ def test_deadline_after_last_calculation_rejects_entire_group_action(monkeypatch
     original = runner._calculate_action
     accepted = []
 
-    def calculate(runtime, action, staged):
-        result = original(runtime, action, staged)
+    def calculate(runtime, action, staged, **kwargs):
+        result = original(runtime, action, staged, **kwargs)
         accepted.append(result)
         if len(accepted) == 3:
             runner.clock = lambda: 101.0
@@ -747,4 +747,192 @@ def test_schema_query_bind_groups_complete_and_synthesis_transport(monkeypatch):
         "Render every fulfilled component explicitly requested by the user"
         in _SynthesisProvider.calls[-1][0].content
     )
-    assert "calculate_groups" in calls[0][1][0].content
+    action_reference = next(
+        message.content
+        for message in calls[3][1]
+        if message.content.startswith("REFERENCE_DATA=")
+    )
+    actions = json.loads(action_reference.removeprefix("REFERENCE_DATA="))[
+        "required_action_schema"
+    ]["oneOf"]
+    group_action = next(
+        branch["properties"]
+        for branch in actions
+        if branch["properties"]["action"]["const"] == "calculate_groups"
+    )
+    assert group_action["requests"]["items"]["required"] == [
+        "requirement_id",
+        "query_evidence_id",
+    ]
+
+
+@pytest.mark.parametrize("group_field", ["year", "location"])
+def test_group_completion_reuses_receipts_without_weakening_coverage(
+    monkeypatch, group_field
+):
+    labels = [2024, 2025] if group_field == "year" else ["North", "South"]
+    binding = CalculationBinding(("query",), ("quantity",), ((group_field,),), None)
+    rows = [
+        {group_field: label, "quantity": index + 10}
+        for index, label in enumerate(labels)
+    ]
+    runner = _setup(rows=rows, binding=binding)
+    runtime = runner.runtimes["task_1"]
+    assert _execute(runner, monkeypatch, _action()) is None
+    original = _calculations(runner)
+    incomplete = {"action": "complete", "evidence_ids": [original[0].evidence_id]}
+    assert _execute(runner, monkeypatch, incomplete) == "provider_failed"
+    assert runtime.action_validation_error is not None
+    [diagnostic] = json.loads(runtime.action_validation_error["detail"])["requirements"]
+    assert diagnostic["code"] == "incomplete_group_coverage"
+    assert diagnostic["missing_groups"] == [[labels[1]]]
+    assert _execute(runner, monkeypatch, _action()) is None
+    assert _calculations(runner) == original
+    assert runtime.last_tool_round == {"evidence_or_links_changed": False}
+    assert _execute(runner, monkeypatch, incomplete) == "provider_failed"
+    assert runtime.action_validation_error is not None
+    [diagnostic] = json.loads(runtime.action_validation_error["detail"])["requirements"]
+    assert diagnostic["available_evidence_ids"] == [original[1].evidence_id]
+    assert (
+        _execute(
+            runner,
+            monkeypatch,
+            {
+                "action": "complete",
+                "evidence_ids": incomplete["evidence_ids"]
+                + diagnostic["available_evidence_ids"],
+            },
+        )
+        is None
+    )
+    assert runtime.status == "resolved"
+
+
+def test_group_completion_does_not_suggest_receipts_from_another_population(
+    monkeypatch,
+):
+    runner = _setup(
+        rows=[
+            {"year": 2024, "quantity": 10, "unit": "kg"},
+            {"year": 2025, "quantity": 20, "unit": "kg"},
+        ],
+    )
+    runtime = runner.runtimes["task_1"]
+    other = EvidenceRecord.create(
+        "other",
+        "task_1",
+        "query",
+        "different-query",
+        {},
+        {
+            "data": [{"year": 2025, "quantity": 20, "unit": "kg"}],
+            "complete": True,
+            "has_more": False,
+            "total_count": 1,
+        },
+    )
+    runner.evidence.add(other, requirement=runtime.task.requirements[0])
+    assert _execute(runner, monkeypatch, _action()) is None
+    existing = _calculations(runner)
+    assert (
+        _execute(
+            runner,
+            monkeypatch,
+            _action({"requirement_id": "annual", "query_evidence_id": "other"}),
+        )
+        is None
+    )
+    repeated = _calculations(runner)
+    assert len(repeated) == 3
+    assert repeated[-1].payload()["value"] == existing[-1].payload()["value"]
+    assert (
+        _execute(
+            runner,
+            monkeypatch,
+            {"action": "complete", "evidence_ids": [existing[0].evidence_id]},
+        )
+        == "provider_failed"
+    )
+    assert runtime.action_validation_error is not None
+    [diagnostic] = json.loads(runtime.action_validation_error["detail"])["requirements"]
+    assert diagnostic["available_evidence_ids"] == [existing[-1].evidence_id]
+
+
+def test_explicit_root_group_reduces_all_selected_rows_but_no_other_group(monkeypatch):
+    binding = CalculationBinding(
+        ("query",),
+        ("quantity",),
+        (("year",),),
+        ("unit",),
+        selected_groups=((2024,),),
+    )
+    runner = _setup(binding=binding)
+    assert _execute(runner, monkeypatch, _action()) is None
+    [receipt] = _calculations(runner)
+    assert receipt.payload()["value"] == 10
+    assert receipt.payload()["scope"]["groups"] == [[2024]]
+    assert (
+        _execute(
+            runner,
+            monkeypatch,
+            {"action": "complete", "evidence_ids": ["q", receipt.evidence_id]},
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("selection,partial", [(((2050,),), False), (((2024,),), True)])
+def test_explicit_root_group_rejects_unknown_key_or_incomplete_read(
+    monkeypatch, selection, partial
+):
+    binding = CalculationBinding(
+        ("query",),
+        ("quantity",),
+        (("year",),),
+        ("unit",),
+        selected_groups=selection,
+    )
+    runner = _setup(
+        binding=binding, payload_updates={"complete": False} if partial else None
+    )
+    assert _execute(runner, monkeypatch, _action()) == "provider_failed"
+    assert not _calculations(runner)
+
+
+@pytest.mark.parametrize(
+    "value_path, rows, expected",
+    [
+        (
+            ("event", "duration"),
+            [{"event": {"duration": 8}}, {"event": {"duration": 3}}],
+            11,
+        ),
+        (
+            ("lots", "*", "weight"),
+            [{"lots": [{"weight": 4}, {"weight": 8}]}, {"lots": [{"weight": 10}]}],
+            22,
+        ),
+    ],
+)
+def test_bound_direct_sum_without_group_keys_dereferences_numeric_leaves(
+    monkeypatch, value_path, rows, expected
+):
+    runner = _setup(
+        rows=rows,
+        binding=CalculationBinding(("query",), value_path),
+    )
+
+    manual_rows = {
+        "action": "calculate",
+        "requirement_id": "annual",
+        "operation": "sum",
+        "operands": [
+            {"evidence_id": "q", "path": ["data", i]} for i in range(len(rows))
+        ],
+    }
+    assert _execute(runner, monkeypatch, manual_rows) == "provider_failed"
+    assert not _calculations(runner)
+    assert _execute(runner, monkeypatch, _action()) is None
+    (record,) = _calculations(runner)
+    assert record.payload()["value"] == expected
+    assert record.payload()["scope"]["groups"] == [[]]

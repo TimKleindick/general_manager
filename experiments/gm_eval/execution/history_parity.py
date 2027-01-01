@@ -100,16 +100,31 @@ def history_messages(
 def provider_messages(
     call: dict[str, Any], sources: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Keep every provider field; verify only tagged planner context references."""
+    """Compare attested history in each planned role without altering the raw call."""
     messages: list[dict[str, Any]] = deepcopy(call["messages"])
     for message in messages:
         content = message.get("content", "")
-        if not content.startswith("REFERENCE_DATA="):
+        if not content.startswith(("REFERENCE_DATA=", "RESOLVED_REFERENCE_DATA=")):
             continue
-        reference = json.loads(
-            content.split("=", 1)[1], object_pairs_hook=_unique_pairs
-        )
-        if reference.get("planner_context_version") != "gm.planner-context/1":
+        prefix, payload = content.split("=", 1)
+        reference = json.loads(payload, object_pairs_hook=_unique_pairs)
+        if not (
+            (
+                prefix == "REFERENCE_DATA"
+                and (
+                    reference.get("planner_context_version") == "gm.planner-context/1"
+                    or (
+                        call.get("role") == "executor"
+                        and "required_action_schema" in reference
+                    )
+                )
+            )
+            or (
+                prefix == "RESOLVED_REFERENCE_DATA"
+                and call.get("role") == "synthesizer"
+                and "resolved_evidence" in reference
+            )
+        ):
             continue
         reference["conversation_context"] = history_messages(
             reference["conversation_context"], sources, relative=True
@@ -117,7 +132,11 @@ def provider_messages(
         # Serialize again to preserve JSON scalar distinctions (true != 1,
         # 1 != 1.0); Python container equality would erase those differences.
         # Raw serialized messages remain available unmodified in the report.
-        message["content"] = "REFERENCE_DATA=" + json.dumps(
-            reference, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        message["content"] = (
+            prefix
+            + "="
+            + json.dumps(
+                reference, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+            )
         )
     return messages

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import date
 import json
 import re
 from typing import Any, NoReturn
@@ -30,6 +31,17 @@ from general_manager.chat.planned.contract import (
     PLAN_SCHEMA as _PLAN_SCHEMA,
 )
 from general_manager.chat.planned.models import ValidatedPlan
+from general_manager.chat.planned.read_options import (
+    ReadOption,
+    available_reads,
+    selection_history,
+    SELECTION_INSTRUCTION,
+)
+from general_manager.chat.planned.read_scope import (
+    read_scopes,
+    selection_context,
+    selection_schema,
+)
 from general_manager.chat.planned.choice_context import (
     CHOICE_INSTRUCTION,
     DEFINITION_CHOICE_INSTRUCTION,
@@ -102,6 +114,7 @@ class PlanningResult:
     usage: TokenUsage
     attempt_usages: tuple[TokenUsage, ...] = ()
     choice_context: ChoiceContext | None = None
+    read_option: ReadOption | None = None
 
 
 _WRITE_COMMAND = re.compile(
@@ -219,7 +232,43 @@ def _validate_response(
             path="$.intent",
             expected="mutation with tasks=[] for a requested write",
         )
+    if plan.intent == "clarification" and choices is not None:
+        if plan.clarification_topic is None:
+            _invalid_response(
+                "Missing clarification topic.",
+                path="$.clarification.requirements",
+                expected="one supported topic",
+            )
+        choices.check_clarification((plan.clarification_topic,))
     return plan, choices
+
+
+def _check_reload_selectors(
+    plan: ValidatedPlan, observed: Mapping[str, set[str]], path: str
+) -> None:
+    """Catch transcription errors during plan correction, before execution.
+
+    The ordinary schema validator checks the shape of a literal selector.
+    A known historical manager also lets us check its provenance. Matching
+    history never supplies evidence or replaces fresh inspection.
+    """
+    if not observed:
+        return
+    for i, task in enumerate(plan.tasks):
+        for j, requirement in enumerate(task.requirements):
+            binding = requirement.schema
+            if binding is None or binding.snapshot == "current":
+                continue
+            known = observed.get(binding.manager)
+            if known and binding.snapshot not in known:
+                _invalid_response(
+                    "The snapshot does not match an observed version of this manager.",
+                    path=f"{path}.tasks[{i}].requirements[{j}].schema.snapshot",
+                    expected=(
+                        "Use current for a fresh inspection or an exact observed "
+                        "snapshot of the same manager for a pinned reload."
+                    ),
+                )
 
 
 def _is_requested_write(user_text: str) -> bool:
@@ -316,22 +365,48 @@ def _system_instructions(
     return tuple(instructions)
 
 
+def _selection_instruction(*, clarify: bool, followup: bool) -> str:
+    selection = SELECTION_INSTRUCTION
+    if clarify:
+        selection += (
+            " A matching ask_before_read option asks for clarification before any data access. "
+            "Select it for that unresolved distinction when there is no prior question "
+            "and the user has not supplied the missing criterion."
+        )
+    if followup:
+        selection += (
+            " A follow-up can explicitly select a different criterion or narrow "
+            "a group to one member. Use changed_scope with the latest user index "
+            "when that turn resolves the choice for the changed scope. Otherwise "
+            "preserve a still applicable explicit answer at its source index. "
+            "Never infer an answer to a pending question."
+        )
+    return selection
+
+
 def _request_messages(
     user_text: str,
     messages: list[Message],
     catalog_summary: object,
     *,
+    request_date: date | None = None,
     correction: bool,
     rejection: dict[str, object] | None = None,
     configured_context: str = "",
     response_schema: dict[str, Any] | None = None,
+    observed_snapshots: dict[str, set[str]] | None = None,
+    read_options: Mapping[str, ReadOption] | None = None,
 ) -> list[Message]:
     visible_history = [
         message
         for message in messages
         if not (message.role == "system" and message.content == configured_context)
     ]
-    planning_history = project_planner_history(visible_history)
+    planning_history = project_planner_history(
+        visible_history, observed_snapshots=observed_snapshots
+    )
+    if read_options:
+        planning_history = selection_history(planning_history)
     reference: dict[str, object] = {
         "planner_context_version": PLANNER_CONTEXT_VERSION,
         "original_request": user_text,
@@ -347,6 +422,8 @@ def _request_messages(
         ),
         "valid_plan_examples": PLAN_EXAMPLES,
     }
+    if request_date is not None:
+        reference["request_local_date"] = request_date.isoformat()
     questions = (
         () if _is_requested_write(user_text) else choice_questions(visible_history)
     )
@@ -355,27 +432,44 @@ def _request_messages(
     )
     if questions or definition_context:
         reference["choice_questions"] = list(questions)
-        reference["user_sources"] = user_quote_sources(visible_history)
+        if not read_options or questions:
+            reference["user_sources"] = user_quote_sources(visible_history)
     if definition_context:
         reference["application_definition_source"] = definition_source(
             definition_context
         )
     if rejection is not None:
         reference["previous_rejection"] = rejection
+    if read_options:
+        if scopes := read_scopes(read_options):
+            reference["read_scopes"] = scopes
+        del reference["catalog_and_schema_summary"], reference["valid_plan_examples"]
+        reference["read_options"] = {
+            key: opt.objective for key, opt in read_options.items()
+        }
+        reference["read_sources"] = {
+            key: list(dict.fromkeys(step.manager for step in opt.steps))
+            for key, opt in read_options.items()
+        }
+        instructions: tuple[str, ...] = (
+            _selection_instruction(
+                clarify=any(option.ask_language for option in read_options.values()),
+                followup=bool(questions),
+            ),
+        )
+    else:
+        instructions = _system_instructions(
+            choices=bool(questions),
+            definitions=bool(definition_context),
+            correction=correction or rejection is not None,
+        )
     result = [
         *(
             [Message(role="system", content=configured_context)]
             if configured_context
             else []
         ),
-        *(
-            Message(role="system", content=instruction)
-            for instruction in _system_instructions(
-                choices=bool(questions),
-                definitions=bool(definition_context),
-                correction=correction or rejection is not None,
-            )
-        ),
+        *(Message(role="system", content=instruction) for instruction in instructions),
     ]
     result.append(
         reference_message(
@@ -400,14 +494,28 @@ async def _attempt(
     budget: RoundBudget,
     catalog_summary: object,
     *,
+    request_date: date | None = None,
     correction: bool,
     rejection: dict[str, object] | None = None,
     configured_context: str = "",
     on_usage: Callable[[TokenUsage], Awaitable[None]] | None = None,
+    observed_snapshots: dict[str, set[str]],
+    read_options: Mapping[str, ReadOption] | None = None,
 ) -> ProviderRoundResult:
     provider = build_profile_provider(profile_for_role(settings, role))
     budget.consume_global()
-    response_schema = _response_schema(user_text, messages, configured_context)
+    response_schema = (
+        selection_schema(
+            read_options,
+            [
+                m
+                for m in messages
+                if not (m.role == "system" and m.content == configured_context)
+            ],
+        )
+        if read_options
+        else _response_schema(user_text, messages, configured_context)
+    )
     return await complete_provider_round(
         provider,
         _request_messages(
@@ -415,9 +523,12 @@ async def _attempt(
             messages,
             catalog_summary,
             correction=correction,
+            request_date=request_date,
             rejection=rejection,
             configured_context=configured_context,
             response_schema=response_schema,
+            observed_snapshots=observed_snapshots,
+            read_options=read_options,
         ),
         [],
         settings.evidence_timeout_seconds,
@@ -434,6 +545,7 @@ async def plan_request(
     budget: RoundBudget,
     catalog_summary: object,
     *,
+    request_date: date | None = None,
     configured_context: str | None = None,
     on_usage: Callable[[TokenUsage], Awaitable[None]] | None = None,
     before_attempt: Callable[[], Awaitable[None]] | None = None,
@@ -454,10 +566,27 @@ async def plan_request(
     attempts = (("planner", False), ("planner", True), ("fallback", False))
     total_usage = TokenUsage()
     attempt_usages: list[TokenUsage] = []
+    declined_menu = False
     provider_failures = 0
     deadline_failures = 0
     rejection: dict[str, object] | None = None
-    for role, correction in attempts:
+    options = (
+        {}
+        if requested_write
+        else available_reads(
+            settings.catalog_source,
+            catalog_summary,
+            choice_messages,
+            user_text,
+            request_date=request_date,
+            configured_context=configured_context,
+        )
+    )
+    for index, (role, correction) in enumerate(attempts):
+        offered = options if index == 0 else {}
+        if options and index == 1:
+            # A declined/unsupported menu needs normal planning, not JSON repair.
+            correction = False
         # Admission failures are terminal orchestration decisions, not invalid
         # model output to correct or retry with another profile.
         if before_attempt is not None:
@@ -488,6 +617,7 @@ async def plan_request(
                 "trust_group_valid": True,
             },
         )
+        observed_snapshots: dict[str, set[str]] = {}
         try:
             result = await _attempt(
                 role,
@@ -497,9 +627,12 @@ async def plan_request(
                 budget,
                 catalog_summary,
                 correction=correction,
+                request_date=None if requested_write else request_date,
                 rejection=rejection,
                 configured_context=configured_context,
                 on_usage=record_usage,
+                observed_snapshots=observed_snapshots,
+                read_options=offered,
             )
             emit_planned_audit_event(
                 "budget",
@@ -529,11 +662,48 @@ async def plan_request(
             continue
         if len(attempt_usages) == before_usage:
             await record_usage(result.usage)
+        selected = None
         try:
-            plan, choices = _validate_response(
-                result, requested_write, choice_messages, user_text, configured_context
+            if offered:
+                decision = _parse_object(result.text)
+                key = decision.get("read")
+                if result.tool_calls or not isinstance(key, str):
+                    continue
+                if key == "other":
+                    # A valid opt-out is a completed routing step, not a bad plan.
+                    fields = selection_schema(offered, choice_messages)["properties"]
+                    declined_menu = decision.keys() == fields.keys() and all(
+                        decision[name] in spec["enum"]
+                        and (spec["type"] != "integer" or type(decision[name]) is int)
+                        for name, spec in fields.items()
+                    )
+                    continue
+                if key not in offered:
+                    continue
+                selected = offered[key]
+                plan = selected.plan()
+                choices = selection_context(
+                    selected,
+                    plan,
+                    decision,
+                    choice_messages,
+                    user_text,
+                    configured_context,
+                )
+            else:
+                plan, choices = _validate_response(
+                    result,
+                    requested_write,
+                    choice_messages,
+                    user_text,
+                    configured_context,
+                )
+            _check_reload_selectors(
+                plan, observed_snapshots, "$.plan" if choices is not None else "$"
             )
         except PlanValidationError as exc:
+            if offered:
+                continue
             rejection = {
                 "rejected_response": result.text,
                 "path": exc.path,
@@ -567,8 +737,9 @@ async def plan_request(
                 usage=total_usage,
                 attempt_usages=tuple(attempt_usages),
                 choice_context=choices,
+                read_option=selected,
             )
-    if provider_failures + deadline_failures == len(attempts):
+    if provider_failures + deadline_failures == len(attempts) - int(declined_menu):
         failure = (
             _DeadlinePlanningError if deadline_failures else _ProviderPlanningError
         )

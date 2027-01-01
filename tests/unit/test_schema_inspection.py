@@ -246,3 +246,99 @@ def test_dispatch_rejects_invalid_selectors_without_full_or_partial_fallback(
     result = execute_chat_tool("get_manager_schema", {"manager": "Part", **args}, None)
     assert result["status"] == "error"
     assert set(result) == {"status", "code"}
+
+
+def test_filter_descriptions_are_local_to_the_selected_root(exposed_schema):
+    schema, _ = exposed_schema
+    from graphql import GraphQLBoolean, GraphQLInputField
+
+    fields = schema.get_type("PartFilter").fields
+    fields["code"].description = "Exact reference code."
+    fields["is_active"] = GraphQLInputField(
+        GraphQLBoolean, description="Only active rows."
+    )
+    contract.clear_contract_cache()
+
+    overview = inspect_manager_schema("Part")
+    assert overview["filter_descriptions"] == {
+        "partList": {"code": "Exact reference code.", "is_active": "Only active rows."}
+    }
+    assert "filter_descriptions" not in inspect_manager_schema("Other")
+
+
+def test_unbounded_input_does_not_hide_custom_list_roots(exposed_schema, monkeypatch):
+    schema, _ = exposed_schema
+    manager = GraphQL.manager_registry["Part"]
+    generated = schema.query_type.fields["partList"]
+    marker = object()
+    generated.resolve = marker
+    schema.query_type.fields["customPartList"] = type(generated)(
+        generated.type, args=generated.args
+    )
+    monkeypatch.setattr(
+        contract, "_can_discover_list", lambda item: item is not manager
+    )
+    monkeypatch.setattr(
+        "general_manager.api.graphql_resolvers.root_population_owner",
+        lambda resolver: manager if resolver is marker else None,
+    )
+    contract.clear_contract_cache()
+
+    assert inspect_manager_schema("Part")["roots"] == ["customPartList"]
+
+
+def test_non_enumerable_relation_preserves_query_witness(exposed_schema, monkeypatch):
+    from general_manager.chat.planned.cross_query import capture_query_schema_witness
+
+    schema, target = exposed_schema
+    marker = object()
+    schema.query_type.fields["otherList"].resolve = marker
+    monkeypatch.setattr(contract, "_can_discover_list", lambda item: item is not target)
+    monkeypatch.setattr(
+        "general_manager.api.graphql_resolvers.root_population_owner",
+        lambda resolver: target if resolver is marker else None,
+    )
+    contract.clear_contract_cache()
+
+    from general_manager.chat.schema_index import find_exposed_path
+
+    assert "Other" not in contract.compact_index()
+    assert find_exposed_path("Part", "Other") == ["other"]
+    witness = capture_query_schema_witness("Part")
+    assert set(witness) == {"Part", "Other"}
+    related = inspect_manager_schema("Other")
+    assert related["snapshot"] == witness["Other"]
+    assert related["roots"] == []
+    assert related["output_fields"]["secret"] == {"type": "String"}
+    target.chat_exposed = False
+    contract.clear_contract_cache()
+    assert set(capture_query_schema_witness("Part")) == {"Part"}
+    assert contract.manager_schema("Other") is None
+
+
+def test_private_wrappers_do_not_hide_or_publish_related_only_targets(exposed_schema):
+    from graphql import GraphQLField, GraphQLObjectType, GraphQLNonNull
+
+    from general_manager.chat.schema_index import find_exposed_path
+
+    schema, target = exposed_schema
+    schema.query_type.fields.pop("otherList")
+    fields = schema.get_type("Part").fields
+    related = fields.pop("other")
+    details = GraphQLObjectType(
+        "Details",
+        lambda: {"cycle": GraphQLField(details), "estimate": related},
+    )
+    schema.type_map["Details"] = details
+    fields["details"] = GraphQLField(GraphQLNonNull(details))
+    contract.clear_contract_cache()
+
+    assert set(contract.compact_index()) == {"Part"}
+    assert contract.manager_schema("Part")["types"]["Other"]["kind"] == "reference"
+    assert inspect_manager_schema("Other")["roots"] == []
+    assert find_exposed_path("Part", "Other") == ["details", "estimate"]
+    assert find_exposed_path("Other", "Part") is None
+    target.chat_exposed = False
+    contract.clear_contract_cache()
+    assert contract.manager_schema("Other") is None
+    assert find_exposed_path("Part", "Other") is None

@@ -39,6 +39,9 @@ class GraphQLTypeInputTests(GeneralManagerTransactionTestCase):
                 name = CharField(max_length=50)
 
         class PlanningAllocationChange(GraphQLType):
+            graphql_field_descriptions: ClassVar[dict[str, str]] = {
+                "planned_weekly_hours": "Time per week."
+            }
             user: PlanningUser
             project: PlanningProject
             planned_weekly_hours: Measurement
@@ -148,6 +151,11 @@ class GraphQLTypeInputTests(GeneralManagerTransactionTestCase):
         output_type = schema.get_type("PlanningAllocationChangeType")
         assert is_object_type(output_type)
         assert str(output_type.fields["user"].type) == "PlanningUserType!"
+        for value_type in (output_type, input_type):
+            assert (
+                value_type.fields["plannedWeeklyHours"].description == "Time per week."
+            )
+            assert value_type.fields["project"].description is None
 
     def test_omitted_deletions_and_permission_denial(self):
         denied = self.query(self.mutation, variables=self.variables)

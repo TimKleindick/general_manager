@@ -34,6 +34,20 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
             class Interface(DatabaseInterface):
                 label = models.CharField(max_length=32)
 
+        class PublicKeyNote(GeneralManager):
+            graphql_non_null_primary_key = True
+
+            class Permission(ManagerBasedPermission):
+                __read__: ClassVar[list[str]] = ["public"]
+
+            class Interface(DatabaseInterface):
+                owner = models.OneToOneField(
+                    "general_manager.RequiredKeyRecord",
+                    primary_key=True,
+                    on_delete=models.CASCADE,
+                )
+                note = models.CharField(max_length=32)
+
         class NullableKeyRecord(GeneralManager):
             Permission = WritablePrivateRows
 
@@ -90,10 +104,12 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
         cls.RequiredRecord = RequiredKeyRecord
         cls.NullableRecord = NullableKeyRecord
         cls.Links = PublicKeyLinks
+        cls.Note = PublicKeyNote
         cls.general_manager_classes = [
             RequiredKeyRecord,
             NullableKeyRecord,
             PublicKeyLinks,
+            PublicKeyNote,
         ]
 
     def setUp(self) -> None:
@@ -104,6 +120,20 @@ class GraphQLNonNullPrimaryKeyVisibilityTests(GeneralManagerTransactionTestCase)
             username="writer-with-read", is_staff=True, is_superuser=True
         )
         self.client.force_login(self.user)
+
+    def test_hidden_relational_primary_key_preserves_the_public_row(self) -> None:
+        owner = self.RequiredRecord.Interface._model.objects.create(label="Private")
+        self.Note.Interface._model.objects.create(owner=owner, note="Public")
+        query = "{ publicKeyNoteList { items { note ownerId } } }"
+        for user, expected in ((self.user, None), (self.admin, str(owner.pk))):
+            with self.subTest(user=user):
+                self.client.force_login(user)
+                response = self.query(query)
+                self.assertResponseNoErrors(response)
+                self.assertEqual(
+                    response.json()["data"]["publicKeyNoteList"]["items"],
+                    [{"note": "Public", "ownerId": expected}],
+                )
 
     def test_create_and_update_keep_success_when_the_written_record_is_unreadable(
         self,

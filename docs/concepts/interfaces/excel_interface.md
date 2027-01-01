@@ -44,10 +44,12 @@ sync; schedule explicit syncs when dependency-cache invalidation must happen eve
 if no Excel-backed read occurs.
 
 `filter()`, `exclude()`, and `all()` return Excel-backed buckets. They support
-`exact`, `lt`, `lte`, `gt`, `gte`, `contains`, `startswith`, `endswith`, and `in`
+`exact`, `lt`, `lte`, `gt`, `gte`, `contains`, `icontains`, `startswith`, `endswith`, and `in`
 lookups, plus `sort()` by one or more declared fields. Bucket results are
 manager instances identified by the configured key, not copies of workbook
 rows.
+The `icontains` lookup checks for a substring after Unicode case folding and
+requires both the cell value and the search value to be strings.
 
 When a custom Excel interface marks a scalar attribute as a GraphQL ID with
 `is_identifier=True`, list filters and exclusions convert equality and

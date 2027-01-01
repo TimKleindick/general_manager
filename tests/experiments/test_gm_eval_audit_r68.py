@@ -161,8 +161,11 @@ def test_actual_partial_model_block_matches_sanitized_audit_and_replay(
     scripts["executor"] = [
         step for step in scripts["executor"] if step.get("task_id") != "task_2"
     ]
-    scripts["executor"].append(
-        {"task_id": "task_2", "text": {"action": "block", "reason": code}}
+    # A model cannot attest to a runtime failure. The invalid reason is
+    # rejected before the executor supplies a supported factual obstacle.
+    scripts["executor"].extend(
+        {"task_id": "task_2", "text": {"action": "block", "reason": reason}}
+        for reason in (code, "manager_unresolved")
     )
     events = []
     original_events = runner.iter_planned_read_events
@@ -187,9 +190,9 @@ def test_actual_partial_model_block_matches_sanitized_audit_and_replay(
     assert terminal["orchestration"]["coverage"] == {"resolved": 1, "total": 2}
     assert result.status == "fail"
     assert result.failure_category == "model_task_failure"
-    assert next(e for e in trace.events if e.get("terminal_reason") == code)[
-        "task_id"
-    ] == audit.planned_audit_lineage_id("task_2")
+    assert next(
+        e for e in trace.events if e.get("terminal_reason") == "manager_unresolved"
+    )["task_id"] == audit.planned_audit_lineage_id("task_2")
     turn = {"turn": 1, "terminal": terminal, "persistence_verified": True}
     assert harness._failure_flags([turn], trace, []) == ["model_task_failure"]
     run = saved_run()

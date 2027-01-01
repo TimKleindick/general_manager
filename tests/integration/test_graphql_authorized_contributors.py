@@ -690,6 +690,96 @@ class TestAuthorizedContributors(GeneralManagerTransactionTestCase):
                 )
                 assert [row.parent.name for row in result["items"]] == [expected]
 
+    def test_public_reference_ids_do_not_load_each_distinct_parent(self) -> None:
+        parents = [self.parent(f"item {i}") for i in range(5)]
+        expected = {str(self.child(item).pk): str(item.id) for item in parents}
+        schema = graphene.Schema(query=GraphQL._query_class)
+        from contextlib import nullcontext
+
+        for active in (False, True):
+            with (
+                self.subTest(calculation_run=active),
+                CalculationRunContext() if active else nullcontext(),
+                patch.object(self.Child.Permission, "__read__", ["public"]),
+                CaptureQueriesContext(connection) as queries,
+            ):
+                result = schema.execute(
+                    "{ contributorChildList { items { id parentId } pageInfo { totalCount } } }",
+                    context_value=self.info.context,
+                )
+                assert result.errors is None, result.errors
+                rows = result.data["contributorChildList"]["items"]
+                assert {row["id"]: row["parentId"] for row in rows} == expected
+                assert len(queries) == 1
+
+    def test_public_reference_checks_existing_target_instance_override(self) -> None:
+        class Denied(OverrideManagerPermission):
+            __read__: ClassVar[list[str]] = ["denyAll"]
+
+        parent = self.parent("private")
+        child = self.Child(id=self.child(parent).pk)
+        sibling = self.Child(id=self.child(parent).pk)
+        resolve = create_normal_resolver("parent_id")
+        with (
+            CalculationRunContext(),
+            patch.object(self.Child.Permission, "__read__", ["public"]),
+        ):
+            child.parent.Permission = Denied
+            assert resolve(child, self.info) is None
+            # A different row reuses the same target from the request cache.
+            assert "parent" not in sibling._attribute_value_cache
+            assert resolve(sibling, self.info) is None
+
+    def test_selected_native_reference_requires_readable_row_and_identity(self):
+        allowed = self.parent("visible", allow_secret=True)
+        denied = self.parent("restricted", allow_secret=False)
+        first = self.child(allowed)
+        second = self.child(denied)
+        schema = graphene.Schema(query=GraphQL._query_class)
+
+        def projection():
+            result = schema.execute(
+                "{ contributorChildList { items { id parentId } pageInfo { totalCount } } }",
+                context_value=self.info.context,
+            )
+            assert result.errors is None, result.errors
+            page = result.data["contributorChildList"]
+            assert page["pageInfo"]["totalCount"] == 2
+            return {row["id"]: row["parentId"] for row in page["items"]}
+
+        all_ids = {str(first.pk): str(allowed.id), str(second.pk): str(denied.id)}
+        assert projection() == all_ids
+        for policy in (
+            patch.object(
+                self.Parent.Permission, "__read__", ["contributorFlag:allow_secret"]
+            ),
+            patch.object(
+                self.Parent.Permission,
+                "id",
+                {"read": ["contributorFlag:allow_secret"]},
+                create=True,
+            ),
+        ):
+            with policy:
+                assert projection() == {**all_ids, str(second.pk): None}
+            assert projection() == all_ids
+        for field in ("parent", "parent_id"):
+            with patch.object(
+                self.Child.Permission, field, {"read": ["denyAll"]}, create=True
+            ):
+                assert projection() == dict.fromkeys(all_ids)
+
+    def test_selected_reference_uses_declared_target_field(self):
+        target = self.CodeTarget.Interface._model.objects.create(
+            code="opaque", visible=False
+        )
+        source = self.CodeSource.Interface._model.objects.create(parent_id=target.code)
+        instance = self.CodeSource(id=source.pk)
+        resolve = create_normal_resolver("parent_id")
+        assert resolve(instance, self.info) is None
+        with patch.object(self.CodeTarget.Permission, "code", {"read": ["public"]}):
+            assert resolve(instance, self.info) == target.code
+
     def test_native_fk_alias_observes_target_row_and_identity_permissions(self):
         parent = self.parent("denied", allow_secret=False)
         self.child(parent)

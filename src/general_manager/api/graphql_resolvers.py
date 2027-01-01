@@ -1750,6 +1750,24 @@ def create_normal_resolver(
                 if relation_id is not _NO_GROUPED_RELATION_ID_ALIAS:
                     return relation_id
                 _validate_grouped_field_projection(current, field_name)
+            elif isinstance(current, GeneralManager) and field_name.endswith("_id"):
+                # An output-only reference must respect the same relation, target
+                # row and target field as a filter, without dropping its owner.
+                relation = relation_id_alias_field(
+                    type(current), field_name, native_source=True
+                )
+                if relation is not None:
+                    from general_manager.api.graphql_contributors import (
+                        ContributorAuthorization,
+                    )
+
+                    authorization = ContributorAuthorization(info)
+                    if not authorization.public_reference_id(
+                        current, field_name, relation
+                    ):
+                        allowed, _ = authorization.path(current, field_name)
+                        if not allowed or getattr(current, relation) is None:
+                            return None
             value = project_grouped_field_value(
                 cast(GeneralManager, current),
                 field_name,

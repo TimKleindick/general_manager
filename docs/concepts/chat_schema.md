@@ -21,6 +21,24 @@ A catalog may add domain descriptions, aliases, `use_when` and `distinguish_from
 metadata for managers already exposed. It improves discovery ranking and grants
 no schema visibility or authorization.
 
+An optional nonempty `answer_guidance` string can describe how to present
+results from this manager. Like the other catalog text it is normalized
+and included in the catalog fingerprint. It is omitted from the planner's
+catalog and does not change resolver ranking. Without the field, existing
+catalog fingerprints are stable. See [answer presentation](chat_prompting.md#answer-presentation).
+
+A manager may also register the paths of an existing
+[reported sum](chat_prompting.md#showing-the-terms-of-a-reported-sum) and its
+terms. The `reported_sum` option is fingerprinted and affects only answer
+presentation. It does not expose a field, alter a query or grant access.
+
+A manager with an authoritative availability registry may declare
+`"availability": {"manager": "Publications", "key": "report", "flag": "published"}`.
+The key value is the exact manager name. Use this only for an independently
+authorized boolean about the entire source. A field that describes completeness
+of individual rows or captures an arbitrary preference is unsuitable. See
+[conditional reads](chat_evidence.md#conditional-reads-of-a-registered-source).
+
 ## Overview and targeted details
 
 Inspection protocol 3 starts with an overview. It contains executable root
@@ -43,6 +61,13 @@ unsupported type. A related-manager reference stops expansion. Inspect that
 manager's own overview and snapshot before fetching its definitions. Knowing
 one manager's relation does not authorize the target's detail view. Union,
 interface and fragment support is not implied.
+
+Only managers with an enumerable list root belong in the discovery catalog.
+When upgrading, move guidance for a calculation with unbounded required inputs
+to the exposed manager that returns it, or supply an authorized custom list root.
+A type reachable only through visible output fields, including nested objects,
+can still be inspected by name and has an empty list of roots. It cannot be
+queried as an independent population.
 
 `view="full"` explicitly requests the supported full contract. Invalid names,
 empty detail selectors, hidden definitions and stale snapshots reject atomically;
@@ -73,6 +98,23 @@ digest still has to be current. Detail fragments can satisfy a requirement only
 when every required definition is covered at that snapshot. Full can cover a
 narrower requirement; detail cannot stand in for overview. An old requirement
 without a structured schema scope retains full-inspection semantics.
+
+For a new read, including a follow-up that uses known type names, request
+`"current"`. When a planner pins an explicit digest for a manager with
+attested history, the planner checks that it matches a version observed for
+that manager. A transcription error enters the normal plan correction
+cycle before execution. User text and results from other managers cannot
+supply that match. Even an exact match still needs a fresh inspection and
+the usual exposure and evidence checks.
+
+The scheduler can read one opening `overview` before the first executor
+request. The root must explicitly name a current manager in the active schema
+catalog. A second opening overview stays available for batching by the executor.
+The lookup uses the ordinary tool, access checks, deadline, audit trail and
+freshness rules. It does not charge a model round. The executor receives the
+observation, handles any errors and still has to select sufficient evidence.
+Historical snapshots, detail views and business queries are never inferred from
+an overview.
 
 A deferred detail requirement may declare `types=[]`, `snapshot="current"`.
 This is pending planned work, not a legal empty public tool selector. The

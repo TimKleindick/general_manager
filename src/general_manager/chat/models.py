@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any, ClassVar, cast
 
@@ -26,6 +26,10 @@ class InvalidSummaryWatermarkError(ValueError):
 
     def __init__(self) -> None:
         super().__init__("Summary watermark must belong to its conversation.")
+
+
+def _conversation_cutoff() -> datetime:
+    return timezone.now() - timedelta(hours=int(get_chat_settings()["ttl_hours"]))
 
 
 class ChatConversation(models.Model):
@@ -59,13 +63,19 @@ class ChatConversation(models.Model):
             models.Index(fields=["updated_at"]),
         ]
 
+    def is_expired(self) -> bool:
+        """A socket may outlive the conversation it opened."""
+        return bool(self.updated_at < _conversation_cutoff())
+
     @classmethod
     def for_actor(cls, *, user: Any, session_key: str | None) -> ChatConversation:
         """Return the active conversation for the actor, creating one if needed."""
+        # Do not let a new message refresh a stale row between cleanup jobs.
+        active = cls.objects.filter(updated_at__gte=_conversation_cutoff())
         is_authenticated = bool(getattr(user, "is_authenticated", False))
         if is_authenticated and getattr(user, "pk", None) is not None:
             conversation = (
-                cls.objects.filter(user=user).order_by("-updated_at", "-id").first()
+                active.filter(user=user).order_by("-updated_at", "-id").first()
             )
             if conversation is not None:
                 return conversation
@@ -80,7 +90,7 @@ class ChatConversation(models.Model):
         )
         if normalized_session_key != session_key:
             legacy_conversation = (
-                cls.objects.filter(user__isnull=True, session_key=session_key)
+                active.filter(user__isnull=True, session_key=session_key)
                 .order_by("-updated_at", "-id")
                 .first()
             )
@@ -89,7 +99,7 @@ class ChatConversation(models.Model):
                 legacy_conversation.save(update_fields=["session_key"])
                 return legacy_conversation
         conversation = (
-            cls.objects.filter(user__isnull=True, session_key=normalized_session_key)
+            active.filter(user__isnull=True, session_key=normalized_session_key)
             .order_by("-updated_at", "-id")
             .first()
         )
@@ -501,12 +511,40 @@ def provider_messages_from_context(messages: list[ChatMessage]) -> list[Any]:
     return provider_messages
 
 
+def _dialogue_window(messages: list[ChatMessage], limit: int) -> list[ChatMessage]:
+    """Prioritize the latest dialogue, then fill spare slots with recent tool rows.
+
+    Keep the order of the stored transcript and leave exchange repair to the
+    caller, which has access to every original declaration and result.
+    """
+    dialogue = []
+    tools = []
+    for index, message in enumerate(messages):
+        if message.role == "tool" or (
+            message.role == "assistant" and message.tool_calls
+        ):
+            tools.append(index)
+        else:
+            dialogue.append(index)
+    positions = dialogue[-limit:]
+    remaining = limit - len(positions)
+    if remaining:
+        positions.extend(tools[-remaining:])
+    positions.sort()
+    return [messages[i] for i in positions]
+
+
 def build_conversation_context(
     conversation: ChatConversation,
     *,
     summarizer: Any | None = None,
+    prefer_dialogue: bool = False,
 ) -> list[ChatMessage]:
-    """Build the provider context window with cached summarization for old turns."""
+    """Build a bounded window. Planned reads can prefer dialogue over tool history.
+
+    Generating a summary uses the original contiguous split. Dialogue selection
+    can reuse an existing summary only when its prefix still matches.
+    """
     settings = get_chat_settings()
     summarize_after = int(settings.get("summarize_after", 20))
     max_recent_messages = int(settings.get("max_recent_messages", 12))
@@ -514,8 +552,16 @@ def build_conversation_context(
     if len(messages) <= summarize_after:
         return messages
 
-    recent_messages = messages[-max_recent_messages:]
-    older_messages = messages[:-max_recent_messages]
+    dialogue_first = (
+        prefer_dialogue
+        and not callable(summarizer)
+        and 0 < max_recent_messages < len(messages)
+    )
+    recent_messages = (
+        _dialogue_window(messages, max_recent_messages)
+        if dialogue_first
+        else messages[-max_recent_messages:]
+    )
 
     # Preserve the most recent tool result in full even if it falls outside the window.
     latest_tool = next(
@@ -526,6 +572,15 @@ def build_conversation_context(
     ):
         recent_messages = [latest_tool, *recent_messages]
     recent_messages = _tool_exchange_context(messages, recent_messages)
+    if dialogue_first:
+        # A retained result can pull its declaration across the original boundary.
+        # Only a summary of the prefix before all restored rows is reusable.
+        first = next(
+            i for i, row in enumerate(messages) if row.pk == recent_messages[0].pk
+        )
+        older_messages = messages[:first]
+    else:
+        older_messages = messages[:-max_recent_messages]
 
     watermark = conversation.summarized_through
     summary_text = conversation.summary_text.strip()

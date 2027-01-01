@@ -76,7 +76,7 @@ def factory(config):
     now=stage
     stage+=1
     if now==0:
-     assert ref["deferred_calculations"][0]["required_action"]=="bind_calculation"
+     assert ref["deferred_calculations"][0]["binding_actions"]==["bind_calculation"]
      event=ToolCallEvent("schema","get_manager_schema",{"manager":"Shipment"})
     elif now==1:
      schema=next(e["payload"] for e in ref["task_evidence"] if e["kind"]=="schema")

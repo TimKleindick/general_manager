@@ -1265,23 +1265,6 @@ def _generic_cache_invalidation_locked(
         """Evaluate whether a runtime value matches a stored lookup value."""
         return matches_lookup_value(op, value, val_key)
 
-    def current_value_for_path(path: list[str]) -> object | None:
-        """
-        Fetches the current value from the captured `instance` by following a sequence of attribute names.
-
-        Parameters:
-            path (list[str]): Ordered attribute names to traverse on the instance (e.g., ["user", "profile", "email"]).
-
-        Returns:
-            The value found at the end of the attribute path, or `None` if any attribute along the path is missing.
-        """
-        current: object = instance
-        for attr in path:
-            current = getattr(current, attr, UNDEFINED)
-            if current is UNDEFINED:
-                return None
-        return current
-
     def evaluate_composite(
         cache_key: str,
         lookup_key: str,
@@ -1320,31 +1303,15 @@ def _generic_cache_invalidation_locked(
             old_all = True
             new_all = True
             for param_lookup, expected in params.items():
-                parts_param = param_lookup.split("__")
-                if parts_param[-1] in (
-                    "gt",
-                    "gte",
-                    "lt",
-                    "lte",
-                    "in",
-                    "contains",
-                    "startswith",
-                    "endswith",
-                    "regex",
-                ):
-                    op_param = parts_param[-1]
-                    attr_path_param = parts_param[:-1]
-                else:
-                    op_param = "eq"
-                    attr_path_param = parts_param
+                spec = lookup_spec_from_key(param_lookup)
                 expected_key = json.dumps(
                     _normalize_dependency_identifier(expected), sort_keys=True
                 )
-                old_val_param = old_relevant_values.get("__".join(attr_path_param))
-                new_val_param = current_value_for_path(attr_path_param)
-                if not matches(op_param, old_val_param, expected_key):
+                old_val_param = old_relevant_values.get("__".join(spec.attr_path))
+                new_val_param = resolve_current_value_for_path(instance, spec.attr_path)
+                if not matches(spec.operator, old_val_param, expected_key):
                     old_all = False
-                if not matches(op_param, new_val_param, expected_key):
+                if not matches(spec.operator, new_val_param, expected_key):
                     new_all = False
                 if not old_all and not new_all and action == "filter":
                     break
@@ -1369,57 +1336,27 @@ def _generic_cache_invalidation_locked(
         if not isinstance(filters, dict) or not isinstance(excludes, dict):
             return False
 
-        def value_for_lookup(attr_path: list[str]) -> object | None:
+        def value_for_lookup(attr_path: tuple[str, ...]) -> object | None:
             if use_old_values:
                 return old_relevant_values.get("__".join(attr_path))
-            return current_value_for_path(attr_path)
+            return resolve_current_value_for_path(instance, attr_path)
 
         for lookup, expected in filters.items():
-            parts = lookup.split("__")
-            if parts[-1] in (
-                "gt",
-                "gte",
-                "lt",
-                "lte",
-                "in",
-                "contains",
-                "startswith",
-                "endswith",
-                "regex",
-            ):
-                op = parts[-1]
-                attr_path = parts[:-1]
-            else:
-                op = "eq"
-                attr_path = parts
+            spec = lookup_spec_from_key(lookup)
             expected_key = json.dumps(
                 _normalize_dependency_identifier(expected), sort_keys=True
             )
-            if not matches(op, value_for_lookup(attr_path), expected_key):
+            if not matches(
+                spec.operator, value_for_lookup(spec.attr_path), expected_key
+            ):
                 return False
 
         for lookup, expected in excludes.items():
-            parts = lookup.split("__")
-            if parts[-1] in (
-                "gt",
-                "gte",
-                "lt",
-                "lte",
-                "in",
-                "contains",
-                "startswith",
-                "endswith",
-                "regex",
-            ):
-                op = parts[-1]
-                attr_path = parts[:-1]
-            else:
-                op = "eq"
-                attr_path = parts
+            spec = lookup_spec_from_key(lookup)
             expected_key = json.dumps(
                 _normalize_dependency_identifier(expected), sort_keys=True
             )
-            if matches(op, value_for_lookup(attr_path), expected_key):
+            if matches(spec.operator, value_for_lookup(spec.attr_path), expected_key):
                 return False
 
         return True
@@ -1454,7 +1391,9 @@ def _generic_cache_invalidation_locked(
                     sort_lookup = lookup.removeprefix("__sort__")
                     attr_path = sort_lookup.split("__")
                     old_sort_value = old_relevant_values.get(sort_lookup)
-                    new_sort_value = current_value_for_path(attr_path)
+                    new_sort_value = resolve_current_value_for_path(
+                        instance, tuple(attr_path)
+                    )
                     if old_sort_value == new_sort_value:
                         continue
                     for val_key, cache_keys in list(lookup_map.items()):
@@ -1487,38 +1426,16 @@ def _generic_cache_invalidation_locked(
                             invalidated_cache_keys.add(ck)
                 continue
             # 1) get operator and attribute path
-            parts = lookup.split("__")
-            if parts[-1] in (
-                "gt",
-                "gte",
-                "lt",
-                "lte",
-                "in",
-                "contains",
-                "startswith",
-                "endswith",
-                "regex",
-            ):
-                op = parts[-1]
-                attr_path = parts[:-1]
-            else:
-                op = "eq"
-                attr_path = parts
+            spec = lookup_spec_from_key(lookup)
 
             # 2) get old & new value
-            old_val = old_relevant_values.get("__".join(attr_path))
-
-            current: object = instance
-            for attr in attr_path:
-                current = getattr(current, attr, None)
-                if current is None:
-                    break
-            new_val = current
+            old_val = old_relevant_values.get("__".join(spec.attr_path))
+            new_val = resolve_current_value_for_path(instance, spec.attr_path)
 
             # 3) check against all cache_keys
             for val_key, cache_keys in list(lookup_map.items()):
-                old_match = matches(op, old_val, val_key)
-                new_match = matches(op, new_val, val_key)
+                old_match = matches(spec.operator, old_val, val_key)
+                new_match = matches(spec.operator, new_val, val_key)
 
                 if action == "filter":
                     # Filter: invalidate if new match or old match
