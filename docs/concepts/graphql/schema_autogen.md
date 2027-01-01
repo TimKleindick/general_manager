@@ -57,10 +57,12 @@ it nullable. A foreign key that is itself the primary key also stays nullable
 because access to the related record may be restricted. This setting does not
 change read permissions. Ordinary foreign
 keys, group outputs, computed scalar IDs, and request or calculation inputs are
-unchanged. An unreadable record with a required PK returns `null` at a singular
-relation, a direct field of an output value, or a mutation field returning
-the record directly. A permitted mutation can still report `success: true`
-without exposing an unreadable record. Virtual composite keys stay nullable.
+unchanged. For an unreadable record with a required PK, a nullable singular
+relation or nullable direct record field in an output value or mutation
+returns `null`. A permitted mutation can still report `success: true`.
+Use an optional record annotation on a `GraphQLType` for this behavior.
+A non-null record field can propagate a GraphQL error when its required ID
+is selected. Virtual composite keys stay nullable.
 See the [setup guide](../../howto/expose_via_graphql.md#require-a-stored-primary-key)
 and [API contract](../../api/graphql.md#required-primary-key-outputs).
 

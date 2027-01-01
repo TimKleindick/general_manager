@@ -488,9 +488,10 @@ exact declared Python type (strings are limited to 512 characters). At
 declaration time the normalizer, bounds and validator check it; callback errors
 or invalid metadata raise `InvalidCalculationParameterError`. Use synthetic
 examples and callbacks safe to run at declaration time. GraphQL exposes the
-description on its input field; targeted chat detail exposes a
-`parameter_contract` with available validator text, static bounds and example
-only when representable by the native GraphQL scalar. Metadata is opt-in.
+description on its input field. Targeted chat detail includes
+`parameter_contract` only when there is validator text, a representable
+static bound or a representable example. A description alone leaves that
+key absent.
 `has_public_contract` returns whether a description, validator description or
 non-`None` example was supplied.
 
