@@ -86,7 +86,8 @@ for batch in Reading.create_many(records, creator_id=user.pk):
 ```
 
 An ineligible manager uses canonical creation. On the SQL path, conversion and
-validation use the normal measurement field, and source and history rows both
-receive its value and unit. A custom `MeasurementField` subclass requires the
+validation use the normal measurement field. The source row stores its value
+and unit. If `Reading` tracks history, its history row stores both as well.
+A custom `MeasurementField` subclass requires the
 canonical path. An invalid measurement fails and rolls back its batch; consult
 the [failure guidance](../howto/create_many.md#failures) before retrying.

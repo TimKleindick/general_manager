@@ -135,7 +135,7 @@ and workflow safeguards. Its SQL eligibility check rejects custom observability
 handlers, preserving their canonical per-record success and error hooks.
 For an eligible opted-in ORM manager, the built-in `MeasurementField` can use
 SQL batching: normal field assignment converts the measurement, and its value
-and unit are persisted in both the source and history rows. Custom measurement
+and unit are persisted in the source row and any history row. Custom measurement
 field subclasses still select the canonical path. This preserves the field's
 normal meaning while avoiding per-row inserts when the other eligibility
 requirements are met. See the [bulk creation guide](../../howto/create_many.md).
