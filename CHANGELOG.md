@@ -2,6 +2,22 @@
 
 <!-- version list -->
 
+## v0.104.0 (2027-01-02)
+
+### Bug Fixes
+
+- **typing**: Preserve generic fields and django-stubs hooks in interface checks
+  ([`3b4337e`](https://github.com/TimKleindick/general_manager/commit/3b4337ebaa4539d1023c917cdade60c426fce457))
+
+- **typing**: Preserve Never and document both public interface imports
+  ([`121c8cb`](https://github.com/TimKleindick/general_manager/commit/121c8cbe8c39c68d1507e7ac3d5b8c10c851a026))
+
+### Features
+
+- **typing**: Infer declarative Django interface field types
+  ([`fe5ab3f`](https://github.com/TimKleindick/general_manager/commit/fe5ab3fc47148353b8f58592f9697b5ef1d399c2))
+
+
 ## v0.103.0 (2027-01-01)
 
 ### Bug Fixes
