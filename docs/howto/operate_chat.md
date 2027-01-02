@@ -77,8 +77,10 @@ Unexpected failures keep generic public wording. Never expose credentials or raw
 provider exceptions to make a client error more descriptive.
 
 For `manager_unresolved`, check whether two consecutive tool rounds repeated
-previous observations without new evidence or links. A restored schema snapshot
-also counts as progress. For a declared `query_field`, check the root manager
+previous observations without progress. For a task with a schema requirement,
+check whether a repeated read restored its own matching schema evidence and
+the snapshot remained current. Restoring shared freshness alone does not count
+for a query-only task. For a declared `query_field`, check the root manager
 and scalar selection, including the named to-one relation if specified.
 Each row must return a non-null scalar at that path. An empty result qualifies
 only when complete. For an ordered root field, check the first `orderBy` term.
