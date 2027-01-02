@@ -142,11 +142,12 @@ read selects `shippedAt` and passes `arguments={"orderBy": {"field":
 evidence. A limited page alone does not establish full population coverage. If
 the required field is unavailable, report the limitation instead of ordering by
 a proxy. Two consecutive tool rounds with a successful read in each stop
-with `manager_unresolved` if all calls and results repeat and neither round
-adds evidence, creates links or restores schema freshness. Even an identical
-schema read resets the counter if it restores a snapshot invalidated by
-another task and that snapshot remains current. A new validation result
-also resets the counter.
+with `manager_unresolved` if all calls and results repeat without progress.
+New evidence, a new link or a new validation result resets the counter.
+For a task with a schema requirement, an identical read can also restore
+the task's own matching schema evidence after another task invalidates it.
+This resets the counter only if the restored snapshot remains current.
+Restoring a shared snapshot alone does not reset a query-only task's counter.
 Change the read only when there is a meaningful correction.
 
 ## Query an observed root
